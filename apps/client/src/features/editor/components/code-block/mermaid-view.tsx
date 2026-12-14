@@ -21,6 +21,7 @@ export default function MermaidView({ props }: MermaidViewProps) {
   useEffect(() => {
     mermaid.initialize({
       startOnLoad: false,
+      securityLevel: "strict",
       suppressErrorRendering: true,
       theme: computedColorScheme === "light" ? "default" : "dark",
     });
@@ -33,7 +34,20 @@ export default function MermaidView({ props }: MermaidViewProps) {
       mermaid
         .render(id, node.textContent)
         .then((item) => {
-          setPreview(item.svg);
+          setPreview(
+            DOMPurify.sanitize(item.svg, {
+              USE_PROFILES: { svg: true, svgFilters: true, html: true },
+              ADD_TAGS: ["foreignObject"],
+              FORBID_TAGS: [
+                "script",
+                "iframe",
+                "object",
+                "embed",
+                "form",
+                "input",
+              ],
+            }),
+          );
         })
         .catch((err) => {
           if (props.editor.isEditable) {

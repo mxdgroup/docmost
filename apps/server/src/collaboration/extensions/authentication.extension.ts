@@ -1,6 +1,8 @@
 import {
   Extension,
   onAuthenticatePayload,
+  connectedPayload,
+  onDisconnectPayload,
   beforeHandleMessagePayload,
 } from '@hocuspocus/server';
 import {
@@ -30,6 +32,13 @@ import { EnvironmentService } from '../../integrations/environment/environment.s
 @Injectable()
 export class AuthenticationExtension implements Extension {
   private readonly logger = new Logger(AuthenticationExtension.name);
+  // Track server-side JWT expiry disconnect timers per connection context so
+  // passive listeners cannot keep receiving live broadcasts after token expiry.
+  private readonly shareExpiryByPrincipal = new WeakMap<object, number>();
+  private readonly expiryTimers = new WeakMap<
+    object,
+    ReturnType<typeof setTimeout>
+  >();
 
   constructor(
     private tokenService: TokenService,
@@ -44,6 +53,9 @@ export class AuthenticationExtension implements Extension {
   async onAuthenticate(data: onAuthenticatePayload) {
     const { documentName, token } = data;
     const pageId = getPageId(documentName);
+    if (!pageId) {
+      throw new UnauthorizedException('Invalid document name');
+    }
 
     let jwtPayload: JwtCollabPayload;
 
@@ -125,6 +137,42 @@ export class AuthenticationExtension implements Extension {
     };
   }
 
+  async connected(data: connectedPayload) {
+    const principal = data.context?.anonymousShare;
+    if (!principal) return;
+    const expiresAt = this.shareExpiryByPrincipal.get(principal);
+    if (!expiresAt) return;
+    const delayMs = Math.max(0, expiresAt - Date.now());
+    const timer = setTimeout(() => {
+      if (principal.revoked) return;
+      principal.revoked = true;
+      try {
+        (data.connection as any).readOnly = true;
+        (data.connection as any).sendStateless?.(
+          JSON.stringify({ type: 'share.access-denied' }),
+        );
+        (data.connection as any).close?.({
+          code: 4403,
+          reason: 'Public share session expired',
+        });
+      } catch {
+        // connection already closed
+      }
+    }, delayMs);
+    timer.unref?.();
+    this.expiryTimers.set(principal, timer);
+  }
+
+  async onDisconnect(data: onDisconnectPayload) {
+    const principal = data.context?.anonymousShare;
+    if (!principal) return;
+    const timer = this.expiryTimers.get(principal);
+    if (timer) {
+      clearTimeout(timer);
+      this.expiryTimers.delete(principal);
+    }
+  }
+
   // Hocuspocus awaits this hook BEFORE applying SyncStep2, updates, awareness
   // and stateless messages. beforeSync is not awaited in the installed version.
   // Never cache this decision: a revoked/narrowed link must reject the next
@@ -135,12 +183,14 @@ export class AuthenticationExtension implements Extension {
     if (principal.revoked) throw new UnauthorizedException();
 
     try {
+      const pageId = getPageId(data.documentName);
+      if (!pageId) throw new UnauthorizedException();
       const current = await this.authenticateShareCollab(
         {
           token: principal.token,
           connectionConfig: { readOnly: true },
         } as onAuthenticatePayload,
-        getPageId(data.documentName),
+        pageId,
       );
       if (
         principal.revoked ||
@@ -258,15 +308,21 @@ export class AuthenticationExtension implements Extension {
       `Anonymous share session authenticated (${sessionMode}): share=${share.id} page=${pageId}`,
     );
 
+    const anonymousShare = {
+      shareId: share.id,
+      pageId,
+      token,
+      sessionMode,
+      guestId: payload.guestId,
+    };
+    const expSec = (payload as any).exp;
+    if (typeof expSec === 'number' && Number.isFinite(expSec)) {
+      this.shareExpiryByPrincipal.set(anonymousShare, expSec * 1000);
+    }
+
     return {
       user: null,
-      anonymousShare: {
-        shareId: share.id,
-        pageId,
-        token,
-        sessionMode,
-        guestId: payload.guestId,
-      },
+      anonymousShare,
     };
   }
 }

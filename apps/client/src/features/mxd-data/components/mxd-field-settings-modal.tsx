@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   ActionIcon,
   Button,
+  Checkbox,
   ColorSwatch,
   Group,
   Modal,
@@ -68,6 +69,7 @@ export function MxdFieldSettingsModal({ tableId, field, onClose }: Props) {
 
   const [name, setName] = useState("");
   const [type, setType] = useState("text");
+  const [clearIncompatible, setClearIncompatible] = useState(false);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [computedConfig, setComputedConfig] = useState<Record<string, any>>({});
 
@@ -76,6 +78,7 @@ export function MxdFieldSettingsModal({ tableId, field, onClose }: Props) {
     if (!field) return;
     setName(field.name);
     setType(field.type);
+    setClearIncompatible(false);
     setChoices(((field.config?.choices as Choice[]) ?? []).map((c) => ({ ...c })));
     setComputedConfig({ ...(field.config ?? {}) });
   }, [field]);
@@ -138,7 +141,7 @@ export function MxdFieldSettingsModal({ tableId, field, onClose }: Props) {
           fieldId: field.id,
           type,
           config: nextConfig,
-          clearIncompatible: true,
+          clearIncompatible,
         });
       } else if (choicesChanged) {
         await updateConfig.mutateAsync({ fieldId: field.id, config: nextConfig });
@@ -269,6 +272,15 @@ export function MxdFieldSettingsModal({ tableId, field, onClose }: Props) {
               </Group>
             ))}
           </Stack>
+        )}
+
+        {canChangeType && type !== field.type && (
+          <Checkbox
+            size="xs"
+            label="Clear existing values that cannot convert to the new type"
+            checked={clearIncompatible}
+            onChange={(e) => setClearIncompatible(e.currentTarget.checked)}
+          />
         )}
 
         <Group justify="space-between" mt="sm">

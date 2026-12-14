@@ -32,8 +32,12 @@ import {
   SharePageIdDto,
   UpdateShareDto,
 } from './dto/share.dto';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import { SHARE_PUBLIC_THROTTLER } from '../../integrations/throttle/throttler-names';
+import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import {
+  AI_CHAT_THROTTLER,
+  AUTH_THROTTLER,
+  SHARE_PUBLIC_THROTTLER,
+} from '../../integrations/throttle/throttler-names';
 import { ShareTransclusionLookupDto } from './dto/share-transclusion-lookup.dto';
 import { sanitizeGuestCommentContent } from './guest-comment-content';
 import { CommentService } from '../comment/comment.service';
@@ -75,7 +79,22 @@ export class ShareController {
     @AuthUser() user: User,
     @Body() pagination: PaginationOptions,
   ) {
-    return this.shareRepo.getShares(user.id, pagination);
+    const result = await this.shareRepo.getShares(user.id, pagination);
+    if (result.items.length > 0) {
+      const pageIds = result.items
+        .map((s: any) => s.pageId)
+        .filter((id: any): id is string => typeof id === 'string');
+      const accessible = new Set(
+        await this.pagePermissionRepo.filterAccessiblePageIds({
+          pageIds,
+          userId: user.id,
+        }),
+      );
+      result.items = result.items.filter(
+        (s: any) => !s.deletedAt && s.pageId && accessible.has(s.pageId),
+      );
+    }
+    return result;
   }
 
   @Public()
@@ -111,12 +130,19 @@ export class ShareController {
   @Public()
   @HttpCode(HttpStatus.OK)
   @Post('/info')
-  async getShare(@Body() dto: ShareIdDto) {
+  async getShare(
+    @Body() dto: ShareIdDto,
+    @AuthWorkspace() workspace: Workspace,
+  ) {
     const share = await this.shareRepo.findById(dto.shareId, {
       includeSharedPage: true,
     });
 
-    if (!share) {
+    if (
+      !share ||
+      share.deletedAt ||
+      (workspace?.id && share.workspaceId !== workspace.id)
+    ) {
       throw new NotFoundException('Share not found');
     }
 
@@ -128,12 +154,25 @@ export class ShareController {
       throw new NotFoundException('Share not found');
     }
 
+    const page = await this.pageRepo.findById(share.pageId);
+    if (!page || page.deletedAt || page.workspaceId !== share.workspaceId) {
+      throw new NotFoundException('Share not found');
+    }
+
+    const restricted = await this.pagePermissionRepo.hasRestrictedAncestor(
+      share.pageId,
+    );
+    if (restricted) {
+      throw new NotFoundException('Share not found');
+    }
+
     return share;
   }
 
   // MXD: anonymous, throttled. Returns a short-lived SHARE_COLLAB token for
   // an edit-mode share; the ws auth extension re-validates everything again.
   @Public()
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 20 } })
   @HttpCode(HttpStatus.OK)
@@ -159,6 +198,7 @@ export class ShareController {
   }
 
   @Public()
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 60 } })
   @HttpCode(HttpStatus.OK)
@@ -185,6 +225,7 @@ export class ShareController {
 
   // MXD: guest comment listing on a shared page (comment/edit modes).
   @Public()
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 60 } })
   @HttpCode(HttpStatus.OK)
@@ -207,6 +248,7 @@ export class ShareController {
   // ever reaches the comment service. Returns the comment plus a one-time
   // `guestToken` the browser keeps to edit/delete it later.
   @Public()
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 10 } })
   @HttpCode(HttpStatus.OK)
@@ -258,6 +300,7 @@ export class ShareController {
 
   // MXD: a guest edits a comment it created (proven by its guestToken).
   @Public()
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 20 } })
   @HttpCode(HttpStatus.OK)
@@ -277,6 +320,7 @@ export class ShareController {
 
   // MXD: a guest deletes a comment it created (replies cascade, as for members).
   @Public()
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 20 } })
   @HttpCode(HttpStatus.OK)
@@ -297,6 +341,7 @@ export class ShareController {
   // MXD: any guest on a commentable link can resolve or re-open a thread
   // (product decision 2026-09-14), attributed to their display name.
   @Public()
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 20 } })
   @HttpCode(HttpStatus.OK)

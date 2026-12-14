@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { Helmet } from "react-helmet-async";
 import {
   Alert,
   Button,
@@ -8,6 +9,7 @@ import {
   Checkbox,
   Container,
   Loader,
+  MultiSelect,
   Paper,
   Select,
   Stack,
@@ -50,6 +52,7 @@ export default function MxdPublicFormPage() {
       const payload: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(values)) {
         if (v === "" || v == null) continue;
+        if (Array.isArray(v) && v.length === 0) continue;
         payload[k] = v;
       }
       await mxdSubmitForm(key, payload);
@@ -101,6 +104,10 @@ export default function MxdPublicFormPage() {
 
   return (
     <Container size="xs" py="xl">
+      <Helmet>
+        <title>{form.title}</title>
+        <meta name="robots" content="noindex, nofollow" />
+      </Helmet>
       <Paper withBorder p="xl" radius="md">
         <Stack>
           <Title order={3}>{form.title}</Title>
@@ -168,15 +175,29 @@ function FormFieldInput({
     case "date":
     case "datetime": {
       const isDate = field.type === "date";
+      let inputVal = "";
+      if (typeof value === "string" && value) {
+        if (isDate) {
+          inputVal = value;
+        } else {
+          const parsed = new Date(value);
+          if (!Number.isNaN(parsed.getTime())) {
+            const pad = (n: number) => String(n).padStart(2, "0");
+            inputVal = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+          }
+        }
+      }
       return (
         <TextInput
           label={label}
           type={isDate ? "date" : "datetime-local"}
-          value={(value as string) ?? ""}
+          value={inputVal}
           onChange={(e) => {
             const raw = e.currentTarget.value;
             if (!raw) return onChange("");
-            onChange(isDate ? raw : new Date(raw).toISOString());
+            if (isDate) return onChange(raw);
+            const parsed = new Date(raw);
+            onChange(Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString());
           }}
         />
       );
@@ -188,6 +209,18 @@ function FormFieldInput({
           searchable
           clearable
           value={(value as string) ?? null}
+          data={(field.choices ?? []).map((c) => ({ value: c.id, label: c.label }))}
+          onChange={(v) => onChange(v)}
+          comboboxProps={{ withinPortal: true }}
+        />
+      );
+    case "multi_select":
+      return (
+        <MultiSelect
+          label={label}
+          searchable
+          clearable
+          value={Array.isArray(value) ? (value as string[]) : []}
           data={(field.choices ?? []).map((c) => ({ value: c.id, label: c.label }))}
           onChange={(v) => onChange(v)}
           comboboxProps={{ withinPortal: true }}

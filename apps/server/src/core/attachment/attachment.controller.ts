@@ -18,8 +18,12 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { ShareService } from '../share/share.service';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import { SHARE_PUBLIC_THROTTLER } from '../../integrations/throttle/throttler-names';
+import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import {
+  AI_CHAT_THROTTLER,
+  AUTH_THROTTLER,
+  SHARE_PUBLIC_THROTTLER,
+} from '../../integrations/throttle/throttler-names';
 import { AttachmentService } from './services/attachment.service';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { FileInterceptor } from '../../common/interceptors/file.interceptor';
@@ -82,6 +86,7 @@ export class AttachmentController {
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
   ) {}
 
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 10 } })
   @HttpCode(HttpStatus.OK)
@@ -402,10 +407,14 @@ export class AttachmentController {
     @Param('attachmentType') attachmentType: AttachmentType,
     @Param('fileName') fileName?: string,
   ) {
-    if (
-      !validAttachmentTypes.includes(attachmentType) ||
-      attachmentType === AttachmentType.File
-    ) {
+    // Only public branding/avatar image types are served without auth;
+    // chat and file attachments require authenticated access.
+    const publicImageTypes: AttachmentType[] = [
+      AttachmentType.Avatar,
+      AttachmentType.WorkspaceIcon,
+      AttachmentType.SpaceIcon,
+    ];
+    if (!publicImageTypes.includes(attachmentType)) {
       throw new BadRequestException('Invalid image attachment type');
     }
 
@@ -413,13 +422,15 @@ export class AttachmentController {
       throw new BadRequestException('Invalid file name');
     }
 
-    const ext = path.extname(fileName);
-    const filenameWithoutExt = path.basename(fileName, ext);
+    const ext = path.extname(fileName).toLowerCase();
+    const filenameWithoutExt = path.basename(fileName, path.extname(fileName));
+    const safeRasterExts = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
 
     if (
       !ext ||
+      !safeRasterExts.includes(ext) ||
       !isValidUUID(filenameWithoutExt) ||
-      `${filenameWithoutExt}${ext}` !== fileName
+      `${filenameWithoutExt}${path.extname(fileName)}` !== fileName
     ) {
       throw new BadRequestException('Invalid file name');
     }
@@ -430,6 +441,8 @@ export class AttachmentController {
       const fileStream = await this.storageService.readStream(filePath);
       res.headers({
         'Content-Type': getMimeType(filePath),
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
         'Cache-Control': 'private, max-age=86400',
       });
       return res.send(fileStream);

@@ -27,6 +27,7 @@ import {
 } from '../../common/helpers/types/export-metadata.types';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
+import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
 import { Node } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import slugify from '@sindresorhus/slugify';
@@ -42,6 +43,15 @@ import { htmlToMarkdown } from '@docmost/editor-ext';
 
 type AllowedAttachment = { id: string; fileName: string; filePath: string };
 
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 @Injectable()
 export class ExportService {
   private readonly logger = new Logger(ExportService.name);
@@ -53,9 +63,16 @@ export class ExportService {
     private readonly storageService: StorageService,
     private readonly environmentService: EnvironmentService,
     private readonly domainService: DomainService,
+    private readonly spaceMemberRepo?: SpaceMemberRepo,
   ) {}
 
-  async exportPage(format: string, page: Page, singlePage?: boolean) {
+  async exportPage(
+    format: string,
+    page: Page,
+    singlePage?: boolean,
+    userId?: string,
+    ignorePermissions = false,
+  ) {
     const titleNode = {
       type: 'heading',
       attrs: { level: 1 },
@@ -70,6 +87,8 @@ export class ExportService {
         getProsemirrorContent(page.content),
         page.workspaceId,
         baseUrl,
+        userId,
+        ignorePermissions,
       );
     } else {
       // mentions is already turned to links during the zip process
@@ -86,7 +105,7 @@ export class ExportService {
       return `<!DOCTYPE html>
       <html>
         <head>
-         <title>${getPageTitle(page.title)}</title>
+         <title>${escapeHtml(getPageTitle(page.title))}</title>
         </head>
         <body>${pageHtml}</body>
       </html>`;
@@ -156,7 +175,13 @@ export class ExportService {
     const isSinglePage = pages.length === 1 && !includeAttachments;
 
     if (isSinglePage) {
-      const pageContent = await this.exportPage(format, pages[0], true);
+      const pageContent = await this.exportPage(
+        format,
+        pages[0],
+        true,
+        userId,
+        ignorePermissions,
+      );
       return { type: 'file' as const, content: pageContent, page: pages[0] };
     }
 
@@ -456,16 +481,24 @@ export class ExportService {
     }
 
     // Filter to only accessible pages if permissions are enforced
-    if (!ignorePermissions && userId) {
-      pageMentionIds = await this.pagePermissionRepo.filterAccessiblePageIds({
-        pageIds: pageMentionIds,
-        userId,
-      });
+    let userSpaceIds: string[] | null = null;
+    if (!ignorePermissions) {
+      if (!userId) {
+        pageMentionIds = [];
+      } else {
+        pageMentionIds = await this.pagePermissionRepo.filterAccessiblePageIds({
+          pageIds: pageMentionIds,
+          userId,
+        });
+        if (this.spaceMemberRepo) {
+          userSpaceIds = await this.spaceMemberRepo.getUserSpaceIds(userId);
+        }
+      }
     }
 
-    const pages =
-      pageMentionIds.length > 0
-        ? await this.db
+    let pagesQuery =
+      pageMentionIds.length > 0 && (userSpaceIds === null || userSpaceIds.length > 0)
+        ? this.db
             .selectFrom('pages')
             .select([
               'id',
@@ -478,8 +511,14 @@ export class ExportService {
             .select((eb) => this.pageRepo.withSpace(eb))
             .where('id', 'in', pageMentionIds)
             .where('workspaceId', '=', workspaceId)
-            .execute()
-        : [];
+            .where('deletedAt', 'is', null)
+        : null;
+
+    if (pagesQuery && userSpaceIds !== null) {
+      pagesQuery = pagesQuery.where('spaceId', 'in', userSpaceIds);
+    }
+
+    const pages = pagesQuery ? await pagesQuery.execute() : [];
 
     const pageMap = new Map(pages.map((page) => [page.id, page]));
 

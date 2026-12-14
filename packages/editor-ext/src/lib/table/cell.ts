@@ -1,4 +1,5 @@
 import { TableCell as TiptapTableCell } from "@tiptap/extension-table";
+import { sanitizeCssColor } from "../utils";
 
 export const TableCell = TiptapTableCell.extend({
   name: "tableCell",
@@ -11,16 +12,18 @@ export const TableCell = TiptapTableCell.extend({
       backgroundColor: {
         default: null,
         parseHTML: (element) =>
-          element.style.backgroundColor ||
-          element.getAttribute("data-background-color") ||
-          null,
+          sanitizeCssColor(
+            element.style.backgroundColor ||
+              element.getAttribute("data-background-color"),
+          ),
         renderHTML: (attributes) => {
-          if (!attributes.backgroundColor) {
+          const safeColor = sanitizeCssColor(attributes.backgroundColor);
+          if (!safeColor) {
             return {};
           }
           return {
-            style: `background-color: ${attributes.backgroundColor}`,
-            "data-background-color": attributes.backgroundColor,
+            style: `background-color: ${safeColor}`,
+            "data-background-color": safeColor,
           };
         },
       },

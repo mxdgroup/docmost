@@ -111,6 +111,18 @@ export class UserService {
         throw new BadRequestException('You must provide the correct password to change your email');
       }
 
+      if (workspace.emailDomains && workspace.emailDomains.length > 0) {
+        const domain = updateUserDto.email.split('@')[1]?.toLowerCase();
+        const allowedDomains = workspace.emailDomains.map((d) =>
+          d.toLowerCase(),
+        );
+        if (!domain || !allowedDomains.includes(domain)) {
+          throw new BadRequestException(
+            'Email domain is not allowed in this workspace',
+          );
+        }
+      }
+
       if (await this.userRepo.findByEmail(updateUserDto.email, workspace.id)) {
         throw new BadRequestException('A user with this email already exists');
       }
@@ -142,6 +154,7 @@ export class UserService {
       });
     }
 
+    delete (user as any).password;
     return user;
   }
 }

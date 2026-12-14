@@ -78,7 +78,15 @@ export class MxdActionRunner {
             if (budget.remaining <= 0) break;
             budget.remaining -= 1;
           }
-          await this.recordService.createRecord(ctx, tableId, action.cells);
+          if (!ctx.user && ctx.trustedAutomationTableId === tableId) {
+            await this.recordService.createFromTrustedSource(
+              ctx,
+              tableId,
+              action.cells,
+            );
+          } else {
+            await this.recordService.createRecord(ctx, tableId, action.cells);
+          }
           break;
         case 'openUrl':
           if (opts.allowOpenUrl) {
@@ -95,13 +103,23 @@ export class MxdActionRunner {
         if (budget.remaining <= 0) return { directives };
         budget.remaining -= 1;
       }
-      await this.recordService.updateRecord(
-        ctx,
-        tableId,
-        recordId,
-        record.version,
-        patch,
-      );
+      if (!ctx.user && ctx.trustedAutomationTableId === tableId) {
+        await this.recordService.updateFromTrustedSource(
+          ctx,
+          tableId,
+          recordId,
+          record.version,
+          patch,
+        );
+      } else {
+        await this.recordService.updateRecord(
+          ctx,
+          tableId,
+          recordId,
+          record.version,
+          patch,
+        );
+      }
     }
     return { directives };
   }

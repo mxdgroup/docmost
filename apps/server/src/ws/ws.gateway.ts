@@ -12,6 +12,9 @@ import { TokenService } from '../core/auth/services/token.service';
 import { JwtPayload, JwtType } from '../core/auth/dto/jwt-payload';
 import { OnModuleDestroy } from '@nestjs/common';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
+import { UserRepo } from '@docmost/db/repos/user/user.repo';
+import { UserSessionRepo } from '@docmost/db/repos/session/user-session.repo';
+import { isUserDisabled } from '../common/helpers';
 import { WsService } from './ws.service';
 import { getSpaceRoomName, getUserRoomName } from './ws.utils';
 import { BaseRealtimeBridge } from './base-realtime.bridge';
@@ -36,6 +39,8 @@ export class WsGateway
     private spaceMemberRepo: SpaceMemberRepo,
     private wsService: WsService,
     private baseRealtime: BaseRealtimeBridge,
+    private userRepo: UserRepo,
+    private userSessionRepo: UserSessionRepo,
   ) {}
 
   afterInit(server: Server): void {
@@ -45,7 +50,10 @@ export class WsGateway
 
   async handleConnection(client: Socket, ...args: any[]): Promise<void> {
     try {
-      const cookies = cookie.parse(client.handshake.headers.cookie);
+      const cookies = cookie.parse(client.handshake.headers.cookie || '');
+      if (!cookies['authToken']) {
+        throw new Error('Missing auth token');
+      }
       const token: JwtPayload = await this.tokenService.verifyJwt(
         cookies['authToken'],
         JwtType.ACCESS,
@@ -53,6 +61,24 @@ export class WsGateway
 
       const userId = token.sub;
       const workspaceId = token.workspaceId;
+
+      const user = await this.userRepo.findById(userId, workspaceId);
+      if (!user || isUserDisabled(user)) {
+        throw new Error('User disabled or missing');
+      }
+
+      if (token.sessionId) {
+        const session = await this.userSessionRepo.findActiveById(
+          token.sessionId,
+        );
+        if (
+          !session ||
+          session.userId !== userId ||
+          session.workspaceId !== workspaceId
+        ) {
+          throw new Error('Session revoked');
+        }
+      }
 
       client.data.userId = userId;
       client.data.workspaceId = workspaceId;

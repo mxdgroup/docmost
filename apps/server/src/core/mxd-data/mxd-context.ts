@@ -25,6 +25,10 @@ export interface MxdContext {
   // from a single root user write, so breadth is bounded too. Created lazily by
   // the record service on the first change emission of a root write.
   automationBudget?: AutomationBudget;
+  // Set strictly server-side for anonymous trusted writes (e.g., enabled public
+  // form submission) so record_created automations on that table can execute
+  // without requiring an interactive user session.
+  trustedAutomationTableId?: string;
 }
 
 export interface AutomationBudget {

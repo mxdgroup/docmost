@@ -7,16 +7,26 @@ interface Props {
   field: MxdField;
   record: MxdRecord;
   editable: boolean;
+  onShare?: boolean;
   onOpen: () => void;
 }
 
 // Relation cell: shows the linked records' primary values as chips. Relations are
 // edges, not stored cell values, so they're fetched per (record, field). Clicking
-// (when editable) opens the link picker.
-export function MxdRelationCell({ tableId, field, record, editable, onOpen }: Props) {
+// (when editable) opens the link picker. On public shares, relation endpoints
+// require authentication and cross-table reads fail closed, so skip those calls.
+export function MxdRelationCell({
+  tableId,
+  field,
+  record,
+  editable,
+  onShare = false,
+  onOpen,
+}: Props) {
   const relatedTableId: string | undefined = field.config?.relatedTableId;
-  const related = useMxdRelated(tableId, field.id, record.id, !!relatedTableId);
-  const relTable = useMxdTable(relatedTableId ?? "");
+  const enabled = !onShare && !!relatedTableId;
+  const related = useMxdRelated(tableId, field.id, record.id, enabled);
+  const relTable = useMxdTable(enabled ? (relatedTableId ?? "") : "");
   const primaryFieldId = relTable.data?.primaryFieldId ?? undefined;
 
   const label = (rec: MxdRecord): string => {

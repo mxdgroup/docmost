@@ -11,10 +11,14 @@ import {
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { FastifyReply } from 'fastify';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { EnvironmentService } from '../../integrations/environment/environment.service';
 import { ShareCommenterService } from '../share/commenter/share-commenter.service';
-import { SHARE_PUBLIC_THROTTLER } from '../../integrations/throttle/throttler-names';
+import {
+  AI_CHAT_THROTTLER,
+  AUTH_THROTTLER,
+  SHARE_PUBLIC_THROTTLER,
+} from '../../integrations/throttle/throttler-names';
 import {
   analyticsDenied,
   HANDOFF_COOKIE,
@@ -44,6 +48,7 @@ export class AnalyticsController {
 
   @Post('identity')
   @HttpCode(200)
+  @SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
   @UseGuards(AnalyticsIdentityGuard, ThrottlerGuard)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 120 } })
   async identity(

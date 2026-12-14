@@ -5,6 +5,7 @@ import { uploadPdfAction } from "../pdf/upload-pdf-action";
 import { createMentionAction } from "@/features/editor/components/link/internal-link-paste.ts";
 import { INTERNAL_LINK_REGEX } from "@/lib/constants.ts";
 import { Editor } from "@tiptap/core";
+import { isInternalFileUrl } from "@docmost/editor-ext";
 import {
   getAttachmentInfo,
   uploadFile,
@@ -20,7 +21,22 @@ const ATTACHMENT_NODE_TYPES = [
   "drawio",
 ];
 
-const ATTACHMENT_URL_RE = /\/api\/files\/([0-9a-f-]+)\//;
+const ATTACHMENT_URL_RE =
+  /^(?:https?:\/\/[^/?#]+)?\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[^/?#\\]+(?:\?[^#]*)?$/i;
+
+function isSafeSameOriginFileUrl(rawUrl: string): boolean {
+  if (isInternalFileUrl(rawUrl)) return true;
+  if (typeof window === "undefined") return false;
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    return (
+      parsed.origin === window.location.origin &&
+      isInternalFileUrl(parsed.pathname + parsed.search)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export const handlePaste = (
   editor: Editor,
@@ -162,7 +178,7 @@ async function reuploadPastedAttachments(
   await Promise.all(
     [...uniqueNodes.values()].map(async (node) => {
       const fileUrl = node.src || node.url;
-      if (!fileUrl) return;
+      if (!fileUrl || !isSafeSameOriginFileUrl(fileUrl)) return;
 
       try {
         const response = await fetch(fileUrl, { credentials: "include" });

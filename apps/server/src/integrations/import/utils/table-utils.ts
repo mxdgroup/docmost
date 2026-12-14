@@ -1,6 +1,14 @@
 import { CheerioAPI, Cheerio } from 'cheerio';
 
 const DEFAULT_IMPORT_COL_WIDTH_PX = 150;
+const MAX_COLSPAN = 100;
+const MAX_TABLE_COLUMNS = 200;
+
+function parseClampedColspan(raw: string | undefined): number {
+  const parsed = parseInt(raw || '1', 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.min(parsed, MAX_COLSPAN);
+}
 
 /**
  * Extracts a pixel-integer width from either the `width` attribute or
@@ -47,10 +55,13 @@ function deriveColumnWidths(
 
   const widths: (number | null)[] = [];
   firstRow.children('td, th').each(function () {
+    if (widths.length >= MAX_TABLE_COLUMNS) return false;
     const cell = $(this);
-    const colspan = parseInt(cell.attr('colspan') || '1', 10) || 1;
+    const colspan = parseClampedColspan(cell.attr('colspan'));
+    const remaining = MAX_TABLE_COLUMNS - widths.length;
+    const effectiveSpan = Math.min(colspan, remaining);
     const w = parsePixelWidth(cell);
-    for (let i = 0; i < colspan; i++) {
+    for (let i = 0; i < effectiveSpan; i++) {
       widths.push(w !== null ? Math.round(w / colspan) : null);
     }
   });
@@ -83,7 +94,10 @@ export function normalizeTableColumnWidths(
       // instead of cramming columns into the available width.
       let count = 0;
       firstRow.children('td, th').each(function () {
-        count += parseInt($(this).attr('colspan') || '1', 10) || 1;
+        count = Math.min(
+          MAX_TABLE_COLUMNS,
+          count + parseClampedColspan($(this).attr('colspan')),
+        );
       });
       if (count === 0) return;
       colWidths = new Array(count).fill(DEFAULT_IMPORT_COL_WIDTH_PX);
@@ -92,11 +106,11 @@ export function normalizeTableColumnWidths(
     let col = 0;
     firstRow.children('td, th').each(function () {
       const cell = $(this);
+      const colspan = parseClampedColspan(cell.attr('colspan'));
       if (cell.attr('colwidth')) {
-        col += parseInt(cell.attr('colspan') || '1', 10) || 1;
+        col += colspan;
         return;
       }
-      const colspan = parseInt(cell.attr('colspan') || '1', 10) || 1;
       const slice = colWidths.slice(col, col + colspan);
       col += colspan;
       if (slice.length === 0 || slice.every((w) => w === null)) return;

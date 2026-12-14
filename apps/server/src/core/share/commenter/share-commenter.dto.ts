@@ -50,6 +50,11 @@ export class CommenterSignInVerifyDto {
   token: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  shareId?: string;
+
+  @IsOptional()
   @IsArray()
   @ArrayMaxSize(200)
   @ValidateNested({ each: true })

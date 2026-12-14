@@ -11,6 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  ArrayMaxSize,
   IsArray,
   IsIn,
   IsNotEmpty,
@@ -44,11 +45,13 @@ class PageTargetDto {
 class AddMembersDto extends PageTargetDto {
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(100)
   @IsUUID(undefined, { each: true })
   userIds?: string[];
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(100)
   @IsUUID(undefined, { each: true })
   groupIds?: string[];
 

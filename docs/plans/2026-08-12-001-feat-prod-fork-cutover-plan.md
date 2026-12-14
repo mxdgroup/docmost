@@ -455,4 +455,4 @@ flowchart TD
 - **Migrators:** `apps/server/src/database/migrate-mxd.ts`, `apps/server/src/database/services/migration.service.ts`, `apps/server/src/database/database.module.ts`
 - **Flags + config injection:** `apps/server/src/integrations/environment/environment.service.ts:220-234`, `apps/server/src/integrations/static/static.module.ts:31-57`
 - **Ops repo:** `mxdgroup/mxdcompass_docmost` — `ops:docker-compose.yml`, `ops:migration/docmost_import.py`, `ops:docs/plans/08-upgrade-rollback.md`
-- **Prod:** `docs.mxd.digital`, Hetzner `65.108.254.137`, `deploy@` (SSH key not on the planning machine)
+- **Prod:** `docs.mxd.digital` (host IP and SSH credentials stored in the private ops repository)

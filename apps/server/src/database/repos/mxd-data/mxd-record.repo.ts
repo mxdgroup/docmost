@@ -247,6 +247,8 @@ export class MxdRecordRepo {
 
   // Remove a field's key from every record's jsonb (field delete policy §12:
   // values are REMOVED, so deleted-field data can never leak via API/export).
+  // Bumps version so concurrent updateRecord snapshots cannot resurrect the
+  // stripped field value.
   async stripField(
     workspaceId: string,
     tableId: string,
@@ -255,7 +257,11 @@ export class MxdRecordRepo {
   ): Promise<void> {
     await dbOrTx(this.db, trx)
       .updateTable('mxdRecords')
-      .set((eb) => ({ data: sql`${eb.ref('data')} - ${fieldId}` }))
+      .set((eb) => ({
+        data: sql`${eb.ref('data')} - ${fieldId}`,
+        version: sql`${eb.ref('version')} + 1`,
+        updatedAt: new Date(),
+      }))
       .where('workspaceId', '=', workspaceId)
       .where('tableId', '=', tableId)
       .execute();

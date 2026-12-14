@@ -9,80 +9,67 @@ export const embedProviders: IEmbedProvider[] = [
   {
     id: "loom",
     name: "Loom",
-    regex: /^https?:\/\/(?:www\.)?loom\.com\/(?:share|embed)\/([\da-zA-Z]+)\/?/,
-    getEmbedUrl: (match, url) => {
-      if (url.includes("/embed/")) {
-        return url;
-      }
-      return `https://loom.com/embed/${match[1]}`;
+    regex: /^https:\/\/(?:www\.)?loom\.com\/(?:share|embed)\/([\da-zA-Z]+)(?:[/?#].*)?$/,
+    getEmbedUrl: (match) => {
+      return `https://www.loom.com/embed/${match[1]}`;
     },
   },
   {
     id: "airtable",
     name: "Airtable",
-    regex: /^https:\/\/(www.)?airtable.com\/([a-zA-Z0-9]{2,})\/.*/,
-    getEmbedUrl: (match, url: string) => {
-      const path = url.split("airtable.com/");
-      if (url.includes("/embed/")) {
-        return url;
-      }
-      return `https://airtable.com/embed/${path[1]}`;
+    regex: /^https:\/\/(?:www\.)?airtable\.com\/(embed\/)?([a-zA-Z0-9]{2,}\/[^?#\s]*)(?:\?[^#\s]*)?$/,
+    getEmbedUrl: (match) => {
+      return `https://airtable.com/embed/${match[2]}`;
     },
   },
   {
     id: "figma",
     name: "Figma",
     regex:
-      /^https:\/\/[\w\.-]+\.?figma.com\/(file|proto|board|design|slides|deck)\/([0-9a-zA-Z]{22,128})/,
-    getEmbedUrl: (match, url: string) => {
-      return `https://www.figma.com/embed?url=${url}&embed_host=docmost`;
+      /^https:\/\/(?:www\.)?figma\.com\/(file|proto|board|design|slides|deck)\/([0-9a-zA-Z]{22,128})(?:[/?#].*)?$/,
+    getEmbedUrl: (_match, url: string) => {
+      return `https://www.figma.com/embed?url=${encodeURIComponent(url)}&embed_host=docmost`;
     },
   },
   {
     id: "typeform",
     name: "Typeform",
-    regex: /^(https?:)?(\/\/)?[\w\.]+\.typeform\.com\/to\/.+/,
-    getEmbedUrl: (match, url: string) => {
+    regex: /^https:\/\/[a-zA-Z0-9-]+\.typeform\.com\/to\/[a-zA-Z0-9_-]+(?:[/?#].*)?$/,
+    getEmbedUrl: (_match, url: string) => {
       return url;
     },
   },
   {
     id: "miro",
     name: "Miro",
-    regex: /^https:\/\/(www\.)?miro\.com\/app\/board\/([\w-]+=)/,
-    getEmbedUrl: (match, url) => {
-      if (url.includes("/live-embed/")) {
-        return url;
-      }
-      return `https://miro.com/app/live-embed/${match[2]}?embedMode=view_only_without_ui&autoplay=true&embedSource=docmost`;
+    regex: /^https:\/\/(?:www\.)?miro\.com\/app\/(?:board|live-embed)\/([\w-]+=)(?:[/?#].*)?$/,
+    getEmbedUrl: (match) => {
+      return `https://miro.com/app/live-embed/${match[1]}?embedMode=view_only_without_ui&autoplay=true&embedSource=docmost`;
     },
   },
   {
     id: "youtube",
     name: "YouTube",
     regex:
-      /^((?:https?:)?\/\/)?((?:www|m|music)\.)?((?:youtube\.com|youtu.be))(\/(?:[\w\-]+\?v=|embed\/|v\/)?)([\w\-]+)(\S+)?$/,
-    getEmbedUrl: (match, url) => {
-      if (url.includes("/embed/")) {
-        return url;
-      }
-      return `https://www.youtube-nocookie.com/embed/${match[5]}`;
+      /^https:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/(?:watch\?v=|embed\/|v\/|shorts\/)|youtu\.be\/)([\w-]{6,20})(?:[&?#].*)?$/,
+    getEmbedUrl: (match) => {
+      return `https://www.youtube-nocookie.com/embed/${match[1]}`;
     },
   },
   {
     id: "vimeo",
     name: "Vimeo",
     regex:
-      /^(https:)?\/\/(?:www\.|player\.)?vimeo.com\/(?:channels\/(?:\w+\/)?|groups\/([^/]*)\/videos\/|album\/(\d+)\/video\/|video\/|)(\d+)/,
+      /^https:\/\/(?:www\.|player\.)?vimeo\.com\/(?:channels\/(?:\w+\/)?|groups\/([^/]*)\/videos\/|album\/(\d+)\/video\/|video\/|)(\d+)(?:[/?#].*)?$/,
     getEmbedUrl: (match) => {
-      return `https://player.vimeo.com/video/${match[4]}`;
+      return `https://player.vimeo.com/video/${match[3]}`;
     },
   },
   {
     id: "framer",
     name: "Framer",
-    regex: /^https:\/\/(www\.)?framer\.com\/embed\/([\w-]+)/,
-    getEmbedUrl: (match, url: string) => {
+    regex: /^https:\/\/(?:www\.)?framer\.com\/embed\/([\w-]+)(?:[/?#].*)?$/,
+    getEmbedUrl: (_match, url: string) => {
       return url;
     },
   },
@@ -90,25 +77,25 @@ export const embedProviders: IEmbedProvider[] = [
     id: "gdrive",
     name: "Google Drive",
     regex:
-      /^((?:https?:)?\/\/)?((?:www|m)\.)?(drive\.google\.com)\/file\/d\/([a-zA-Z0-9_-]+)\/.*$/,
+      /^https:\/\/(?:www\.|m\.)?drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)(?:\/.*)?$/,
     getEmbedUrl: (match) => {
-      return `https://drive.google.com/file/d/${match[4]}/preview`;
+      return `https://drive.google.com/file/d/${match[1]}/preview`;
     },
   },
   {
     id: "gsheets",
     name: "Google Sheets",
     regex:
-      /^((?:https?:)?\/\/)?((?:www|m)\.)?(docs\.google\.com)\/spreadsheets\/d\/([a-zA-Z0-9_-]+)\/.*$/,
-    getEmbedUrl: (match, url: string) => {
+      /^https:\/\/(?:www\.|m\.)?docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9_-]+)(?:\/.*)?$/,
+    getEmbedUrl: (_match, url: string) => {
       return url;
     },
   },
   {
     id: "iframe",
     name: "Iframe",
-    regex: /any-iframe/,
-    getEmbedUrl: (match, url) => {
+    regex: /^https:\/\/[^\s]+$/,
+    getEmbedUrl: (_match, url) => {
       return url;
     },
   },

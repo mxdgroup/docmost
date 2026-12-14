@@ -53,11 +53,9 @@ function buildService(opts: {
     environmentService as any,
     { handleYjsEvent: jest.fn() } as any,
   );
-  if (opts.sharingAllowed !== undefined || true) {
-    jest
-      .spyOn(service, 'isSharingAllowed')
-      .mockResolvedValue(opts.sharingAllowed ?? true);
-  }
+  jest
+    .spyOn(service, 'isSharingAllowed')
+    .mockResolvedValue(opts.sharingAllowed ?? true);
   return { service, shareRepo, tokenService, environmentService };
 }
 

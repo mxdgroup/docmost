@@ -204,19 +204,29 @@ export class PageRepo {
       .withRecursive('page_descendants', (db) =>
         db
           .selectFrom('pages')
-          .select(['id'])
+          .select([
+            'id',
+            sql<string[]>`ARRAY[id]`.as('path'),
+            sql<number>`0`.as('depth'),
+          ])
           .where('id', '=', pageId)
           .where('deletedAt', 'is', null)
           .unionAll((exp) =>
             exp
               .selectFrom('pages as p')
-              .select(['p.id'])
+              .select([
+                'p.id',
+                sql<string[]>`pd.path || p.id`.as('path'),
+                sql<number>`pd.depth + 1`.as('depth'),
+              ])
               .innerJoin('page_descendants as pd', 'pd.id', 'p.parentPageId')
-              .where('p.deletedAt', 'is', null),
+              .where('p.deletedAt', 'is', null)
+              .where(sql<boolean>`NOT (p.id = ANY(pd.path))`)
+              .where('pd.depth', '<', 100),
           ),
       )
       .selectFrom('page_descendants')
-      .selectAll()
+      .select('id')
       .execute();
 
     const pageIds = descendants.map((d) => d.id);
@@ -236,6 +246,7 @@ export class PageRepo {
         await trx.deleteFrom('shares').where('pageId', 'in', pageIds).execute();
       });
 
+      this.eventEmitter.emit('collab.revoke-page-shares', { pageIds });
       this.eventEmitter.emit(EventName.PAGE_SOFT_DELETED, {
         pageIds: pageIds,
         workspaceId,
@@ -247,7 +258,7 @@ export class PageRepo {
     // First, check if the page being restored has a deleted parent
     const pageToRestore = await this.db
       .selectFrom('pages')
-      .select(['id', 'parentPageId'])
+      .select(['id', 'parentPageId', 'spaceId', 'workspaceId'])
       .where('id', '=', pageId)
       .executeTakeFirst();
 
@@ -268,41 +279,139 @@ export class PageRepo {
       shouldDetachFromParent = parent?.deletedAt !== null;
     }
 
-    // Find all descendants to restore
+    // Find all descendants to restore (cycle-safe)
     const pages = await this.db
       .withRecursive('page_descendants', (db) =>
         db
           .selectFrom('pages')
-          .select(['id'])
+          .select([
+            'id',
+            sql<string[]>`ARRAY[id]`.as('path'),
+            sql<number>`0`.as('depth'),
+          ])
           .where('id', '=', pageId)
           .unionAll((exp) =>
             exp
               .selectFrom('pages as p')
-              .select(['p.id'])
-              .innerJoin('page_descendants as pd', 'pd.id', 'p.parentPageId'),
+              .select([
+                'p.id',
+                sql<string[]>`pd.path || p.id`.as('path'),
+                sql<number>`pd.depth + 1`.as('depth'),
+              ])
+              .innerJoin('page_descendants as pd', 'pd.id', 'p.parentPageId')
+              .where(sql<boolean>`NOT (p.id = ANY(pd.path))`)
+              .where('pd.depth', '<', 100),
           ),
       )
       .selectFrom('page_descendants')
-      .selectAll()
+      .select('id')
       .execute();
 
     const pageIds = pages.map((p) => p.id);
 
-    // Restore all pages, but only detach the root page if its parent is deleted
-    await this.db
-      .updateTable('pages')
-      .set({ deletedById: null, deletedAt: null })
-      .where('id', 'in', pageIds)
-      .execute();
+    await executeTx(this.db, async (trx) => {
+      // If detaching from a deleted parent, preserve any inherited restriction
+      // from the nearest restricted ancestor so restoring never strips access
+      // restrictions silently.
+      if (shouldDetachFromParent && pageToRestore.parentPageId) {
+        const directAccess = await trx
+          .selectFrom('pageAccess')
+          .select('id')
+          .where('pageId', '=', pageId)
+          .executeTakeFirst();
 
-    // If we need to detach the restored page from its deleted parent
-    if (shouldDetachFromParent) {
-      await this.db
+        if (!directAccess) {
+          const nearestRestricted = await trx
+            .withRecursive('ancestors', (qb) =>
+              qb
+                .selectFrom('pages')
+                .select([
+                  'id',
+                  'parentPageId',
+                  sql<string[]>`ARRAY[id]`.as('path'),
+                  sql<number>`0`.as('depth'),
+                ])
+                .where('id', '=', pageToRestore.parentPageId!)
+                .unionAll((exp) =>
+                  exp
+                    .selectFrom('pages as p')
+                    .innerJoin('ancestors as a', 'a.parentPageId', 'p.id')
+                    .select([
+                      'p.id',
+                      'p.parentPageId',
+                      sql<string[]>`a.path || p.id`.as('path'),
+                      sql<number>`a.depth + 1`.as('depth'),
+                    ])
+                    .where(sql<boolean>`NOT (p.id = ANY(a.path))`)
+                    .where('a.depth', '<', 100),
+                ),
+            )
+            .selectFrom('ancestors')
+            .innerJoin('pageAccess', 'pageAccess.pageId', 'ancestors.id')
+            .select([
+              'pageAccess.id as pageAccessId',
+              'pageAccess.accessLevel',
+              'pageAccess.creatorId',
+            ])
+            .orderBy('ancestors.depth', 'asc')
+            .limit(1)
+            .executeTakeFirst();
+
+          if (nearestRestricted) {
+            const copied = await trx
+              .insertInto('pageAccess')
+              .values({
+                pageId,
+                spaceId: pageToRestore.spaceId,
+                workspaceId: pageToRestore.workspaceId,
+                accessLevel: nearestRestricted.accessLevel,
+                creatorId: nearestRestricted.creatorId,
+              })
+              .returning('id')
+              .executeTakeFirst();
+
+            if (copied) {
+              const perms = await trx
+                .selectFrom('pagePermissions')
+                .select(['userId', 'groupId', 'role', 'addedById'])
+                .where('pageAccessId', '=', nearestRestricted.pageAccessId)
+                .execute();
+
+              if (perms.length > 0) {
+                await trx
+                  .insertInto('pagePermissions')
+                  .values(
+                    perms.map((p) => ({
+                      pageAccessId: copied.id,
+                      userId: p.userId,
+                      groupId: p.groupId,
+                      role: p.role,
+                      addedById: p.addedById,
+                    })),
+                  )
+                  .execute();
+              }
+            }
+          }
+        }
+      }
+
+      // Restore all pages, but only detach the root page if its parent is deleted
+      await trx
         .updateTable('pages')
-        .set({ parentPageId: null })
-        .where('id', '=', pageId)
+        .set({ deletedById: null, deletedAt: null })
+        .where('id', 'in', pageIds)
         .execute();
-    }
+
+      if (shouldDetachFromParent) {
+        await trx
+          .updateTable('pages')
+          .set({ parentPageId: null })
+          .where('id', '=', pageId)
+          .execute();
+      }
+    });
+
     this.eventEmitter.emit(EventName.PAGE_RESTORED, {
       pageIds: pageIds,
       workspaceId: workspaceId,

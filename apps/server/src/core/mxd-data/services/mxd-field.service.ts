@@ -8,6 +8,7 @@ import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { MxdTableRepo } from '@docmost/db/repos/mxd-data/mxd-table.repo';
 import { MxdFieldRepo } from '@docmost/db/repos/mxd-data/mxd-field.repo';
 import { MxdRecordRepo } from '@docmost/db/repos/mxd-data/mxd-record.repo';
+import { MxdRecordLinkRepo } from '@docmost/db/repos/mxd-data/mxd-record-link.repo';
 import { MxdField } from '@docmost/db/types/entity.types';
 import { MxdContext } from '../mxd-context';
 import { MxdAccessService } from '../mxd-access.service';
@@ -27,6 +28,7 @@ export class MxdFieldService {
     private readonly fieldRepo: MxdFieldRepo,
     private readonly recordRepo: MxdRecordRepo,
     private readonly access: MxdAccessService,
+    private readonly linkRepo?: MxdRecordLinkRepo,
   ) {}
 
   // Load the table scoped to the workspace, then authorize against its
@@ -79,6 +81,12 @@ export class MxdFieldService {
         relatedTableId,
       );
       if (!related) {
+        throw new BadRequestException('Related table not found in workspace');
+      }
+      // Authorize read on the related table (without acting as an existence oracle).
+      try {
+        await this.access.authorizeRead(ctx, related);
+      } catch {
         throw new BadRequestException('Related table not found in workspace');
       }
     }
@@ -182,6 +190,29 @@ export class MxdFieldService {
     // relation field's relatedTableId could be silently repointed to any table
     // (incl. one the owner can't read), and a formula could be set to garbage.
     await this.validateTypeConfig(ctx, tableId, field.type, config);
+    const prevRelated = (field.config as any)?.relatedTableId;
+    const nextRelated = (config as any)?.relatedTableId;
+    if (
+      field.type === 'relation' &&
+      prevRelated &&
+      nextRelated &&
+      prevRelated !== nextRelated
+    ) {
+      return this.db.transaction().execute(async (trx) => {
+        if (this.linkRepo) {
+          await this.linkRepo.deleteByField(ctx.workspaceId, fieldId, trx);
+        }
+        const updated = await this.fieldRepo.update(
+          ctx.workspaceId,
+          tableId,
+          fieldId,
+          { config: (config ?? {}) as any },
+          trx,
+        );
+        if (!updated) throw new NotFoundException('Field not found');
+        return updated;
+      });
+    }
     const updated = await this.fieldRepo.update(ctx.workspaceId, tableId, fieldId, {
       config: (config ?? {}) as any,
     });
@@ -232,8 +263,14 @@ export class MxdFieldService {
             `Converting to ${newType} discards all existing values in this field — retry with clearIncompatible to confirm`,
           );
         }
+        if (field.type === 'relation' && newType !== 'relation' && this.linkRepo) {
+          await this.linkRepo.deleteByField(ctx.workspaceId, fieldId, trx);
+        }
         await this.recordRepo.stripField(ctx.workspaceId, tableId, fieldId, trx);
-        const updated = await this.fieldRepo.update(
+        if (field.type === 'relation' && newType !== 'relation' && this.linkRepo) {
+        await this.linkRepo.deleteByField(ctx.workspaceId, fieldId, trx);
+      }
+      const updated = await this.fieldRepo.update(
           ctx.workspaceId,
           tableId,
           fieldId,
@@ -286,6 +323,9 @@ export class MxdFieldService {
             trx,
           );
         }
+      }
+      if (field.type === 'relation' && newType !== 'relation' && this.linkRepo) {
+        await this.linkRepo.deleteByField(ctx.workspaceId, fieldId, trx);
       }
       const updated = await this.fieldRepo.update(
         ctx.workspaceId,

@@ -5,6 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ShareRepo } from '@docmost/db/repos/share/share.repo';
+import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { MxdTableRepo } from '@docmost/db/repos/mxd-data/mxd-table.repo';
 import { MxdFieldRepo } from '@docmost/db/repos/mxd-data/mxd-field.repo';
 import { MxdFormRepo } from '@docmost/db/repos/mxd-data/mxd-form.repo';
@@ -51,6 +53,8 @@ export class MxdFormService {
     private readonly access: MxdAccessService,
     private readonly recordService: MxdRecordService,
     private readonly shareRepo: ShareRepo,
+    private readonly pageRepo?: PageRepo,
+    private readonly pagePermissionRepo?: PagePermissionRepo,
   ) {}
 
   private async requireTable(ctx: MxdContext, tableId: string, write: boolean) {
@@ -161,12 +165,16 @@ export class MxdFormService {
 
   private async loadEnabledForm(
     key: string,
+    workspaceId?: string,
   ): Promise<{ form: MxdForm; fields: MxdField[]; table: MxdTable }> {
     const form = await this.formRepo.findByKey(key);
     // A disabled or missing form is indistinguishable to the public (404).
     if (!form || !form.enabled) throw new NotFoundException('Form not found');
+    if (workspaceId && form.workspaceId !== workspaceId) {
+      throw new NotFoundException('Form not found');
+    }
     const table = await this.tableRepo.findById(form.workspaceId, form.tableId);
-    if (!table) throw new NotFoundException('Form not found');
+    if (!table || !table.pageId) throw new NotFoundException('Form not found');
     // Respect the workspace/space public-sharing kill switch — the same gate
     // the public-data path enforces (mxd-public-data.service.ts). A form is a
     // public-facing surface too: disabling public sharing must disable it.
@@ -175,12 +183,25 @@ export class MxdFormService {
       table.spaceId,
     );
     if (!allowed) throw new NotFoundException('Form not found');
+    // Never expose or accept public form submissions for soft-deleted or
+    // restricted home pages.
+    if (this.pageRepo) {
+      const page = await this.pageRepo.findById(table.pageId);
+      if (!page || page.deletedAt || page.workspaceId !== form.workspaceId) {
+        throw new NotFoundException('Form not found');
+      }
+    }
+    if (this.pagePermissionRepo) {
+      const restricted =
+        await this.pagePermissionRepo.hasRestrictedAncestor(table.pageId);
+      if (restricted) throw new NotFoundException('Form not found');
+    }
     const fields = await this.fieldRepo.listByTable(form.workspaceId, form.tableId);
     return { form, fields, table };
   }
 
-  async getPublicForm(key: string): Promise<PublicForm> {
-    const { form, fields } = await this.loadEnabledForm(key);
+  async getPublicForm(key: string, workspaceId?: string): Promise<PublicForm> {
+    const { form, fields } = await this.loadEnabledForm(key, workspaceId);
     const byId = new Map(fields.map((f) => [f.id, f]));
     const formFields: PublicFormField[] = [];
     for (const id of (form.fieldIds as string[]) ?? []) {
@@ -206,8 +227,9 @@ export class MxdFormService {
   async submitForm(
     key: string,
     values: Record<string, unknown>,
+    workspaceId?: string,
   ): Promise<{ success: true }> {
-    const { form, fields } = await this.loadEnabledForm(key);
+    const { form, fields } = await this.loadEnabledForm(key, workspaceId);
     const allowed = new Set((form.fieldIds as string[]) ?? []);
     const byId = new Map(fields.map((f) => [f.id, f]));
 
@@ -229,11 +251,14 @@ export class MxdFormService {
     // Anonymous trusted-source context: the enabled form + the sharing kill
     // switch (checked in loadEnabledForm) is the authorization. Routing
     // through MxdRecordService gives the submission the same history row and
-    // record_created automation dispatch as every other create.
+    // record_created automation dispatch as every other create; setting
+    // trustedAutomationTableId allows record_created automations on THIS table
+    // to execute without an authenticated user session.
     const anonCtx: MxdContext = {
       workspaceId: form.workspaceId,
       userId: null,
       guestName: 'Form',
+      trustedAutomationTableId: form.tableId,
     };
     await this.recordService.createFromTrustedSource(
       anonCtx,

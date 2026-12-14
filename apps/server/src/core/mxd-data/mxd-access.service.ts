@@ -37,13 +37,17 @@ export class MxdAccessService {
 
   async authorizeRead(ctx: MxdContext, table: MxdTable): Promise<void> {
     const user = this.requireUser(ctx);
-    const page = table.pageId
-      ? await this.pageRepo.findById(table.pageId)
-      : null;
-    if (page) {
+    if (table.pageId) {
+      const page = await this.pageRepo.findById(table.pageId);
+      if (!page || page.deletedAt) {
+        throw new ForbiddenException();
+      }
       await this.pageAccessService.validateCanView(page as Page, user);
     } else {
-      await this.assertSpace(user, table.spaceId, SpaceCaslAction.Read);
+      // Permanently deleting a restricted home page sets pageId = null via FK
+      // ON DELETE SET NULL; require space-admin rights on orphaned tables so a
+      // formerly restricted table never escalates to general space members.
+      await this.assertSpaceAdmin(user, table.spaceId);
     }
   }
 
@@ -61,13 +65,14 @@ export class MxdAccessService {
 
   async authorizeWrite(ctx: MxdContext, table: MxdTable): Promise<void> {
     const user = this.requireUser(ctx);
-    const page = table.pageId
-      ? await this.pageRepo.findById(table.pageId)
-      : null;
-    if (page) {
+    if (table.pageId) {
+      const page = await this.pageRepo.findById(table.pageId);
+      if (!page || page.deletedAt) {
+        throw new ForbiddenException();
+      }
       await this.pageAccessService.validateCanEdit(page as Page, user);
     } else {
-      await this.assertSpace(user, table.spaceId, SpaceCaslAction.Edit);
+      await this.assertSpaceAdmin(user, table.spaceId);
     }
   }
 
@@ -75,16 +80,15 @@ export class MxdAccessService {
   // page the table will be homed on.
   async authorizePageWrite(ctx: MxdContext, page: Page): Promise<void> {
     const user = this.requireUser(ctx);
+    if (page.deletedAt) {
+      throw new ForbiddenException();
+    }
     await this.pageAccessService.validateCanEdit(page, user);
   }
 
-  private async assertSpace(
-    user: User,
-    spaceId: string,
-    action: SpaceCaslAction,
-  ): Promise<void> {
+  private async assertSpaceAdmin(user: User, spaceId: string): Promise<void> {
     const ability = await this.spaceAbility.createForUser(user, spaceId);
-    if (ability.cannot(action, SpaceCaslSubject.Page)) {
+    if (ability.cannot(SpaceCaslAction.Manage, SpaceCaslSubject.Settings)) {
       throw new ForbiddenException();
     }
   }

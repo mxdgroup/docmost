@@ -1,4 +1,5 @@
 import { TableHeader as TiptapTableHeader } from "@tiptap/extension-table";
+import { sanitizeCssColor } from "../utils";
 
 export const TableHeader = TiptapTableHeader.extend({
   name: "tableHeader",
@@ -11,16 +12,18 @@ export const TableHeader = TiptapTableHeader.extend({
       backgroundColor: {
         default: null,
         parseHTML: (element) =>
-          element.style.backgroundColor ||
-          element.getAttribute("data-background-color") ||
-          null,
+          sanitizeCssColor(
+            element.style.backgroundColor ||
+              element.getAttribute("data-background-color"),
+          ),
         renderHTML: (attributes) => {
-          if (!attributes.backgroundColor) {
+          const safeColor = sanitizeCssColor(attributes.backgroundColor);
+          if (!safeColor) {
             return {};
           }
           return {
-            style: `background-color: ${attributes.backgroundColor}`,
-            "data-background-color": attributes.backgroundColor,
+            style: `background-color: ${safeColor}`,
+            "data-background-color": safeColor,
           };
         },
       },

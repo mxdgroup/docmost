@@ -7,6 +7,8 @@ import { PaginationOptions } from '@docmost/db/pagination/pagination-options';
 import { InsertableFavorite } from '@docmost/db/types/entity.types';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
+import { InjectKysely } from 'nestjs-kysely';
+import { KyselyDB } from '@docmost/db/types/kysely.types';
 
 @Injectable()
 export class FavoriteService {
@@ -14,6 +16,7 @@ export class FavoriteService {
     private readonly favoriteRepo: FavoriteRepo,
     private readonly pagePermissionRepo: PagePermissionRepo,
     private readonly spaceMemberRepo: SpaceMemberRepo,
+    @InjectKysely() private readonly db?: KyselyDB,
   ) {}
 
   async getFavoriteIds(
@@ -34,11 +37,29 @@ export class FavoriteService {
     }
 
     if (type === FavoriteType.PAGE) {
+      const userSpaceIds = await this.spaceMemberRepo.getUserSpaceIds(userId);
+      if (userSpaceIds.length === 0) {
+        result.items = [];
+        return result;
+      }
+      let pageIds = result.items;
+      if (this.db) {
+        const liveInSpaces = await this.db
+          .selectFrom('pages')
+          .select('id')
+          .where('id', 'in', pageIds)
+          .where('spaceId', 'in', userSpaceIds)
+          .where('deletedAt', 'is', null)
+          .execute();
+        pageIds = liveInSpaces.map((p) => p.id);
+      }
       const accessibleIds =
-        await this.pagePermissionRepo.filterAccessiblePageIds({
-          pageIds: result.items,
-          userId,
-        });
+        pageIds.length > 0
+          ? await this.pagePermissionRepo.filterAccessiblePageIds({
+              pageIds,
+              userId,
+            })
+          : [];
       const accessibleSet = new Set(accessibleIds);
       result.items = result.items.filter((id) => accessibleSet.has(id));
     }
@@ -131,7 +152,15 @@ export class FavoriteService {
 
     result.items = result.items.filter((f) => {
       if (f.type === FavoriteType.PAGE) {
-        return f.pageId && accessiblePageSet?.has(f.pageId);
+        const page = (f as any).page;
+        return (
+          Boolean(f.pageId) &&
+          Boolean(page) &&
+          !page.deletedAt &&
+          Boolean(page.spaceId) &&
+          spaceSet.has(page.spaceId) &&
+          Boolean(accessiblePageSet?.has(f.pageId))
+        );
       }
       if (f.type === FavoriteType.SPACE) {
         return f.spaceId && spaceSet.has(f.spaceId);

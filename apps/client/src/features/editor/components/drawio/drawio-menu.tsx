@@ -2,7 +2,7 @@ import { BubbleMenu as BaseBubbleMenu } from "@tiptap/react/menus";
 import { findParentNode, posToDOMRect, useEditorState } from "@tiptap/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Node as PMNode } from "@tiptap/pm/model";
-import { isEditorReady } from "@docmost/editor-ext";
+import { isEditorReady, isInternalFileUrl } from "@docmost/editor-ext";
 import {
   EditorMenuProps,
   ShouldShowProps,
@@ -212,7 +212,7 @@ export function DrawioMenu({ editor }: EditorMenuProps) {
   }, [close, t]);
 
   const handleOpen = useCallback(async () => {
-    if (!editorState?.src) return;
+    if (!editorState?.src || !isInternalFileUrl(editorState.src)) return;
 
     setIsLoading(true);
     try {

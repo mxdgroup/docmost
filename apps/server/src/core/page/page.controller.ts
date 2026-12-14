@@ -35,6 +35,7 @@ import {
 } from '../casl/interfaces/space-ability.type';
 import SpaceAbilityFactory from '../casl/abilities/space-ability.factory';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { RecentPageDto } from './dto/recent-page.dto';
 import { CreatedByUserDto } from './dto/created-by-user.dto';
 import { DuplicatePageDto } from './dto/duplicate-page.dto';
@@ -59,6 +60,7 @@ export class PageController {
   constructor(
     private readonly pageService: PageService,
     private readonly pageRepo: PageRepo,
+    private readonly pagePermissionRepo: PagePermissionRepo,
     private readonly pageHistoryService: PageHistoryService,
     private readonly spaceAbility: SpaceAbilityFactory,
     private readonly pageAccessService: PageAccessService,
@@ -345,6 +347,32 @@ export class PageController {
     } else {
       // User with edit permission can delete
       await this.pageAccessService.validateCanEdit(page, user);
+
+      // Non-admins cannot delete a parent page if any descendant is restricted
+      // and not editable by the caller (prevents restricted subtree deletion).
+      if (ability.cannot(SpaceCaslAction.Manage, SpaceCaslSubject.Settings)) {
+        const subtree = await this.pageRepo.getPageAndDescendants(page.id, {
+          includeContent: false,
+        });
+        const childIds = subtree
+          .map((p) => p.id)
+          .filter((id) => id !== page.id);
+        if (childIds.length > 0) {
+          const accessible =
+            await this.pagePermissionRepo.filterAccessiblePageIdsWithPermissions(
+              childIds,
+              user.id,
+            );
+          const editableSet = new Set(
+            accessible.filter((a) => a.canEdit).map((a) => a.id),
+          );
+          if (childIds.some((id) => !editableSet.has(id))) {
+            throw new ForbiddenException(
+              'Cannot delete a page containing restricted sub-pages you cannot edit',
+            );
+          }
+        }
+      }
 
       await this.pageService.removePage(
         deletePageDto.pageId,

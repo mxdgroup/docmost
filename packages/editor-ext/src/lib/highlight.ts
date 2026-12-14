@@ -2,6 +2,7 @@ import {
   Highlight as TiptapHighlight,
   type HighlightOptions,
 } from "@tiptap/extension-highlight";
+import { sanitizeCssColor } from "./utils";
 
 export const Highlight = TiptapHighlight.extend<HighlightOptions>({
   addAttributes() {
@@ -10,15 +11,18 @@ export const Highlight = TiptapHighlight.extend<HighlightOptions>({
       color: {
         default: null,
         parseHTML: (element) =>
-          element.getAttribute("data-color") || element.style.backgroundColor,
+          sanitizeCssColor(
+            element.getAttribute("data-color") || element.style.backgroundColor,
+          ),
         renderHTML: (attributes) => {
-          if (!attributes.color) {
+          const safeColor = sanitizeCssColor(attributes.color);
+          if (!safeColor) {
             return {};
           }
 
           return {
-            "data-color": attributes.color,
-            style: `background-color: ${attributes.color}; color: inherit`,
+            "data-color": safeColor,
+            style: `background-color: ${safeColor}; color: inherit`,
           };
         },
       },

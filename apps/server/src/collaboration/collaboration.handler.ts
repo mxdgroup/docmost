@@ -28,12 +28,15 @@ export class CollaborationHandler {
     return {
       revokeShareSessions: async (
         documentName: string,
-        payload: { shareId: string },
+        payload: { shareId?: string },
       ) => {
         const document = hocuspocus.documents.get(documentName);
         for (const connection of document?.getConnections() ?? []) {
           const principal = connection.context?.anonymousShare;
-          if (principal?.shareId !== payload.shareId) continue;
+          if (!principal) continue;
+          if (payload.shareId && principal.shareId !== payload.shareId) {
+            continue;
+          }
           principal.revoked = true;
           connection.readOnly = true;
           connection.sendStateless(
@@ -42,6 +45,25 @@ export class CollaborationHandler {
           connection.close({
             code: 4403,
             reason: 'Public share access changed',
+          });
+        }
+      },
+      revokeMemberSessions: async (
+        documentName: string,
+        payload: { userId?: string; exceptUserId?: string },
+      ) => {
+        const document = hocuspocus.documents.get(documentName);
+        for (const connection of document?.getConnections() ?? []) {
+          const member = connection.context?.user;
+          if (!member) continue;
+          if (payload.userId && member.id !== payload.userId) continue;
+          if (payload.exceptUserId && member.id === payload.exceptUserId) {
+            continue;
+          }
+          connection.readOnly = true;
+          connection.close({
+            code: 4403,
+            reason: 'Page access changed',
           });
         }
       },

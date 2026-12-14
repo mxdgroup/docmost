@@ -117,6 +117,7 @@ export default function SharedPageCollabEditor({
       setReadOnly(true);
       setUnavailable(true);
       clearInterval(heartbeat);
+      clearTimeout(renew);
       remote?.destroy();
       remote = null;
     };
@@ -158,11 +159,11 @@ export default function SharedPageCollabEditor({
         },
       });
       setProvider(remote);
-      // Idle visitors also learn about revocation. Every actual write is
-      // checked by the server immediately, independently of this heartbeat.
+      // Idle visitors also learn about revocation (server-side push + expiry
+      // timer also enforce disconnect). Keep heartbeat modest to avoid DB load.
       heartbeat = setInterval(
         () => remote?.sendStateless("share.keepalive"),
-        2000,
+        15_000,
       );
       // Refresh before the signed session expires; never persist guest Yjs
       // state offline, where rejected edits could be replayed on another link.

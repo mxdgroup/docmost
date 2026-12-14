@@ -511,6 +511,7 @@ export default function MxdTableView(props: NodeViewProps) {
         <GridView
           {...rendererProps}
           tableId={tableId}
+          onShare={onShare}
           onDuplicate={duplicateRow}
           onDelete={deleteRow}
           onHistory={(r) => setHistoryRecordId(r.id)}
@@ -534,6 +535,7 @@ export default function MxdTableView(props: NodeViewProps) {
         <GridView
           {...rendererProps}
           tableId={tableId}
+          onShare={onShare}
           onDuplicate={duplicateRow}
           onDelete={deleteRow}
           onHistory={(r) => setHistoryRecordId(r.id)}
@@ -561,42 +563,46 @@ export default function MxdTableView(props: NodeViewProps) {
         </Text>
       )}
 
-      <MxdAddColumnModal
-        tableId={tableId}
-        opened={addColumnOpen}
-        onClose={() => setAddColumnOpen(false)}
-      />
-      <MxdImportCsvModal
-        tableId={tableId}
-        opened={importOpen}
-        onClose={() => setImportOpen(false)}
-      />
-      <MxdHistoryModal
-        tableId={tableId}
-        recordId={historyRecordId}
-        fields={fields}
-        onClose={() => setHistoryRecordId(null)}
-      />
-      <MxdFieldSettingsModal
-        tableId={tableId}
-        field={settingsField}
-        onClose={() => setSettingsField(null)}
-      />
-      <MxdRelationPickerModal
-        tableId={tableId}
-        target={relationTarget}
-        onClose={() => setRelationTarget(null)}
-      />
-      <MxdAutomationsModal
-        tableId={tableId}
-        opened={automationsOpen}
-        onClose={() => setAutomationsOpen(false)}
-      />
-      <MxdFormsModal
-        tableId={tableId}
-        opened={formsOpen}
-        onClose={() => setFormsOpen(false)}
-      />
+      {!onShare && (
+        <>
+          <MxdAddColumnModal
+            tableId={tableId}
+            opened={addColumnOpen}
+            onClose={() => setAddColumnOpen(false)}
+          />
+          <MxdImportCsvModal
+            tableId={tableId}
+            opened={importOpen}
+            onClose={() => setImportOpen(false)}
+          />
+          <MxdHistoryModal
+            tableId={tableId}
+            recordId={historyRecordId}
+            fields={fields}
+            onClose={() => setHistoryRecordId(null)}
+          />
+          <MxdFieldSettingsModal
+            tableId={tableId}
+            field={settingsField}
+            onClose={() => setSettingsField(null)}
+          />
+          <MxdRelationPickerModal
+            tableId={tableId}
+            target={relationTarget}
+            onClose={() => setRelationTarget(null)}
+          />
+          <MxdAutomationsModal
+            tableId={tableId}
+            opened={automationsOpen}
+            onClose={() => setAutomationsOpen(false)}
+          />
+          <MxdFormsModal
+            tableId={tableId}
+            opened={formsOpen}
+            onClose={() => setFormsOpen(false)}
+          />
+        </>
+      )}
     </NodeViewWrapper>
   );
 }
@@ -610,6 +616,7 @@ interface RendererProps {
 
 interface GridProps extends RendererProps {
   tableId: string;
+  onShare: boolean;
   onDuplicate: (record: MxdRecord) => void;
   onDelete: (record: MxdRecord) => void;
   onHistory: (record: MxdRecord) => void;
@@ -620,6 +627,7 @@ interface GridProps extends RendererProps {
 
 function GridView({
   tableId,
+  onShare,
   fields,
   records,
   editable,
@@ -687,6 +695,7 @@ function GridView({
                         field={f}
                         record={record}
                         editable={editable}
+                        onShare={onShare}
                         onOpen={() =>
                           onOpenRelation({ field: f, record })
                         }

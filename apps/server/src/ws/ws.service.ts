@@ -1,8 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { Server, Socket } from 'socket.io';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
+import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
+import { findHighestUserSpaceRole } from '@docmost/db/repos/space/utils';
+import { SpaceRole } from '../common/helpers/types/permission';
 import {
   TREE_EVENTS,
   WS_SPACE_RESTRICTION_CACHE_PREFIX,
@@ -18,6 +22,7 @@ export class WsService {
   constructor(
     private readonly pagePermissionRepo: PagePermissionRepo,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
+    private readonly spaceMemberRepo?: SpaceMemberRepo,
   ) {}
 
   setServer(server: Server): void {
@@ -29,6 +34,19 @@ export class WsService {
 
     if (!client.rooms.has(room)) {
       return;
+    }
+
+    // Only space writers/admins may broadcast tree mutation events; read-only
+    // viewers cannot spoof tree operations into the space room.
+    if (this.spaceMemberRepo && client.data?.userId) {
+      const roles = await this.spaceMemberRepo.getUserSpaceRoles(
+        client.data.userId,
+        data.spaceId,
+      );
+      const role = findHighestUserSpaceRole(roles);
+      if (!role || role === SpaceRole.READER) {
+        return;
+      }
     }
 
     if (data.operation === 'refetchRootTreeNodeEvent') {
@@ -55,6 +73,15 @@ export class WsService {
     }
 
     await this.broadcastToAuthorizedUsers(room, client.id, pageId, data);
+  }
+
+  @OnEvent('ws.invalidate-restriction-cache')
+  async onInvalidateSpaceRestrictionCache(payload: {
+    spaceId?: string;
+  }): Promise<void> {
+    if (payload?.spaceId) {
+      await this.invalidateSpaceRestrictionCache(payload.spaceId);
+    }
   }
 
   async invalidateSpaceRestrictionCache(spaceId: string): Promise<void> {

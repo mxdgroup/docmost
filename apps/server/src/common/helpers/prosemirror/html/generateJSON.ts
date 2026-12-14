@@ -27,7 +27,21 @@ export function generateJSON(
     );
   }
 
-  const localWindow = new Window();
+  const localWindow = new Window({
+    settings: {
+      enableJavaScriptEvaluation: false,
+      disableJavaScriptFileLoading: true,
+      enableCSSFileLoading: false,
+      enableImageFileLoading: false,
+      disableIframePageLoading: true,
+      disableComputedStyleRendering: true,
+      navigation: {
+        disableMainFrameNavigation: true,
+        disableChildFrameNavigation: true,
+        disableChildPageNavigation: true,
+      },
+    },
+  });
   const localDOMParser = new localWindow.DOMParser();
   let result: Record<string, any>;
 

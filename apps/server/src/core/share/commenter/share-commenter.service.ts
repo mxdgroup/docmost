@@ -110,9 +110,13 @@ export class ShareCommenterService {
   async verifySignIn(opts: {
     workspaceId: string;
     token: string;
+    shareId?: string;
     guestComments?: { commentId: string; guestToken: string }[];
   }): Promise<{ commenter: ShareCommenter; sessionToken: string; claimed: number }> {
-    if (!this.environmentService.isShareGuestCommentsEnabled()) {
+    if (
+      !this.environmentService.isShareGuestCommentsEnabled?.() &&
+      !this.environmentService.isShareEditEnabled?.()
+    ) {
       throw new ForbiddenException('Guest comments are disabled');
     }
     const commenter = await this.commenterRepo.consumeSignInToken(
@@ -127,6 +131,19 @@ export class ShareCommenterService {
     for (const item of (opts.guestComments ?? []).slice(0, MAX_CLAIMS_PER_SIGN_IN)) {
       const comment = await this.commentRepo.findById(item.commentId);
       if (!comment || comment.workspaceId !== opts.workspaceId) continue;
+      // When shareId is provided, only allow claiming guest comments whose page
+      // falls within that share's scope (blocks cross-share comment hijacking).
+      if (opts.shareId) {
+        try {
+          await this.shareService.validateGuestCommentAccess(
+            opts.shareId,
+            comment.pageId,
+            opts.workspaceId,
+          );
+        } catch {
+          continue;
+        }
+      }
       const owns = await this.commentService.isGuestCommentOwner(
         comment,
         item.guestToken,

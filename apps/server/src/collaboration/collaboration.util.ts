@@ -151,8 +151,13 @@ export function jsonToNode(tiptapJson: JSONContent) {
   }
 }
 
-export function getPageId(documentName: string) {
-  return documentName.split('.')[1];
+const PAGE_DOCUMENT_NAME_RE =
+  /^page\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+export function getPageId(documentName: string): string {
+  if (typeof documentName !== 'string') return '';
+  const match = PAGE_DOCUMENT_NAME_RE.exec(documentName);
+  return match ? match[1] : '';
 }
 
 export function isEmptyParagraphDoc(tiptapJson: JSONContent): boolean {

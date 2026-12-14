@@ -106,8 +106,15 @@ export function defaultHtmlFormatter($: CheerioAPI, $root: Cheerio<any>) {
     const { provider } = getEmbedUrlAndProvider(url);
     if (provider === 'iframe') return;
 
-    const embed = `<div data-type=\"embed\" data-src=\"${url}\" data-provider=\"${provider}\" data-align=\"center\" data-width=\"640\" data-height=\"480\"></div>`;
-    $el.replaceWith(embed);
+    const $embed = $('<div></div>').attr({
+      'data-type': 'embed',
+      'data-src': url,
+      'data-provider': provider,
+      'data-align': 'center',
+      'data-width': '640',
+      'data-height': '480',
+    });
+    $el.replaceWith($embed);
   });
 
   $root.find('iframe[src]').each((_, el) => {
@@ -115,8 +122,15 @@ export function defaultHtmlFormatter($: CheerioAPI, $root: Cheerio<any>) {
     const url = $el.attr('src')!;
     const { provider } = getEmbedUrlAndProvider(url);
 
-    const embed = `<div data-type=\"embed\" data-src=\"${url}\" data-provider=\"${provider}\" data-align=\"center\" data-width=\"640\" data-height=\"480\"></div>`;
-    $el.replaceWith(embed);
+    const $embed = $('<div></div>').attr({
+      'data-type': 'embed',
+      'data-src': url,
+      'data-provider': provider,
+      'data-align': 'center',
+      'data-width': '640',
+      'data-height': '480',
+    });
+    $el.replaceWith($embed);
   });
 }
 
