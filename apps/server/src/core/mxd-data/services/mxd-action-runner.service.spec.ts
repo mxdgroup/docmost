@@ -21,6 +21,8 @@ function make(over: any = {}) {
   const recordService = {
     updateRecord: jest.fn().mockResolvedValue({ id: 'r1', version: 4 }),
     createRecord: jest.fn().mockResolvedValue({ id: 'r2' }),
+    updateFromTrustedSource: jest.fn().mockResolvedValue({ id: 'r1', version: 4 }),
+    createFromTrustedSource: jest.fn().mockResolvedValue({ id: 'r2' }),
   };
   const runner = new MxdActionRunner(
     fieldRepo as any,
@@ -82,6 +84,30 @@ describe('MxdActionRunner', () => {
       {},
     );
     expect(recordService.updateRecord).not.toHaveBeenCalled();
+  });
+
+  it('routes anonymous trusted form automations through trusted-source record writes', async () => {
+    const { runner, recordService } = make();
+    const formCtx: MxdContext = {
+      workspaceId: 'ws1',
+      userId: null,
+      guestName: 'Form',
+      trustedAutomationTableId: 't1',
+    };
+    await runner.run(
+      formCtx,
+      't1',
+      'r1',
+      [
+        { type: 'setField', fieldId: 'f_name', value: 'auto' } as any,
+        { type: 'createRecord', cells: { f_name: 'spawned' } } as any,
+      ],
+      {},
+    );
+    expect(recordService.updateFromTrustedSource).toHaveBeenCalledTimes(1);
+    expect(recordService.createFromTrustedSource).toHaveBeenCalledTimes(1);
+    expect(recordService.updateRecord).not.toHaveBeenCalled();
+    expect(recordService.createRecord).not.toHaveBeenCalled();
   });
 
   it('is a no-op when the record is missing', async () => {

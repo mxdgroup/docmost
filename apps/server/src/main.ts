@@ -16,11 +16,32 @@ import { EnvironmentService } from './integrations/environment/environment.servi
 import { installIdentityHandoff } from './core/analytics/identity-handoff';
 import { resolveFrameHeader } from './common/helpers';
 
+function resolveTrustProxy(): boolean | string | string[] {
+  const raw = process.env.TRUST_PROXY?.trim();
+  if (!raw) return 'loopback, linklocal, uniquelocal';
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (raw.includes(',')) {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return raw;
+}
+
+function normalizePath(url: string | undefined): string {
+  if (!url) return '/';
+  const qIndex = url.indexOf('?');
+  const pathPart = qIndex === -1 ? url : url.slice(0, qIndex);
+  return pathPart.replace(/\/{2,}/g, '/');
+}
+
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     new FastifyAdapter({
-      trustProxy: true,
+      trustProxy: resolveTrustProxy(),
       routerOptions: {
         maxParamLength: 1000,
         ignoreTrailingSlash: true,
@@ -75,7 +96,8 @@ async function bootstrap() {
       .getHttpAdapter()
       .getInstance()
       .addHook('onSend', (req, reply, payload, done) => {
-        if (frameHeaderSkippedPrefixes.some((p) => req.url.startsWith(p))) {
+        const normalizedUrl = normalizePath(req.url);
+        if (frameHeaderSkippedPrefixes.some((p) => normalizedUrl.startsWith(p))) {
           return done(null, payload);
         }
         reply.header(frameHeader.name, frameHeader.value);
@@ -129,11 +151,12 @@ async function bootstrap() {
         '/api/workspace/find-by-email',
       ];
 
+      const normalizedOriginalUrl = normalizePath(req.originalUrl);
       if (
-        req.originalUrl.startsWith('/api') &&
-        !excludedPaths.some((path) => req.originalUrl.startsWith(path))
+        normalizedOriginalUrl.startsWith('/api') &&
+        !excludedPaths.some((path) => normalizedOriginalUrl.startsWith(path))
       ) {
-        if (!req.raw?.['workspaceId'] && req.originalUrl !== '/api') {
+        if (!req.raw?.['workspaceId'] && normalizedOriginalUrl !== '/api') {
           throw new NotFoundException('Workspace not found');
         }
         done();

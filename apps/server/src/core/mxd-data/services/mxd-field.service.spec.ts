@@ -74,6 +74,19 @@ describe('MxdFieldService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('requires read authorization on relatedTableId for relation fields', async () => {
+    const { service, access } = make();
+    access.authorizeRead.mockRejectedValueOnce(new Error('Forbidden'));
+    await expect(
+      service.addField(ctx, 't1', {
+        name: 'Rel',
+        type: 'relation',
+        config: { relatedTableId: 't_secret' },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(access.authorizeRead).toHaveBeenCalled();
+  });
+
   it('renames without touching records (stable id)', async () => {
     const { service, recordRepo, fieldRepo } = make();
     await service.renameField(ctx, 't1', 'f_age', 'Years');

@@ -15,6 +15,7 @@ const member = { id: 'member' } as any;
 
 function build(opts: {
   isSpaceAdmin?: boolean;
+  isSpaceMember?: boolean;
   accessRow?: any;
   actorLevel?: Partial<{
     hasAnyRestriction: boolean;
@@ -55,8 +56,14 @@ function build(opts: {
   };
   const spaceAbility = {
     createForUser: jest.fn().mockResolvedValue({
-      can: () => opts.isSpaceAdmin ?? false,
-      cannot: () => !(opts.isSpaceAdmin ?? false),
+      can: (action: string) =>
+        action === 'manage'
+          ? (opts.isSpaceAdmin ?? false)
+          : (opts.isSpaceMember ?? true),
+      cannot: (action: string) =>
+        action === 'manage'
+          ? !(opts.isSpaceAdmin ?? false)
+          : !(opts.isSpaceMember ?? true),
     }),
   };
   const pageAccessService = {
@@ -204,5 +211,33 @@ describe('PageAccessManagementService', () => {
     await expect(
       b.service.addMembers(page, admin, { userIds: ['u'], role: 'reader' }),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('rejects ex-space-member even if they still hold a stale writer row', async () => {
+    const exMember = build({
+      isSpaceAdmin: false,
+      isSpaceMember: false,
+      actorLevel: { hasAnyRestriction: true, canEdit: true },
+    });
+    await expect(
+      exMember.service.addMembers(page, member, {
+        userIds: ['u2'],
+        role: 'reader',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('addMembers cannot downgrade the last writer to reader', async () => {
+    const lastWriter = build({
+      isSpaceAdmin: true,
+      writers: 1,
+      existingUserPerm: { id: 'x', role: 'writer' },
+    });
+    await expect(
+      lastWriter.service.addMembers(page, admin, {
+        userIds: ['u1'],
+        role: 'reader',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });

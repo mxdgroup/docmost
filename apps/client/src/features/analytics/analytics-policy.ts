@@ -128,6 +128,31 @@ const PROPERTIES = new Set([
   "identity_source",
 ]);
 
+const SENSITIVE_QUERY_PARAMS = new Set([
+  "token",
+  "commentersignin",
+  "jwt",
+  "code",
+  "state",
+  "sig",
+  "key",
+  "secret",
+  "password",
+  "ph_distinct_id",
+  "ph_exp",
+  "ph_sig",
+]);
+
+function redactSensitiveQueryParams(url: URL): string {
+  const sanitized = new URL(url.toString());
+  for (const key of Array.from(sanitized.searchParams.keys())) {
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+      sanitized.searchParams.delete(key);
+    }
+  }
+  return sanitized.href;
+}
+
 // Defense in depth for SDK-added properties, $identify, persisted sibling-site props,
 // and future captures. Opt-out is checked on every event, including queued captures.
 export function redactEvent<
@@ -135,6 +160,7 @@ export function redactEvent<
 >(event: T | null, url: string, denied: boolean): T | null {
   if (!event || denied || !EVENTS.has(event.event)) return null;
   const location = new URL(url);
+  const safeCurrentUrl = redactSensitiveQueryParams(location);
   const route = routeProperties(location.pathname);
   const properties = Object.fromEntries(
     Object.entries(event.properties).filter(
@@ -179,7 +205,7 @@ export function redactEvent<
     properties: {
       ...properties,
       ...route,
-      $current_url: location.href,
+      $current_url: safeCurrentUrl,
       $pathname: location.pathname,
       $host: location.host,
     },

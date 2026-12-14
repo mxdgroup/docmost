@@ -59,13 +59,25 @@ describe('MxdAccessService', () => {
     );
   });
 
-  it('falls back to space ability for an orphaned (page-less) table', async () => {
+  it('requires space admin for an orphaned (page-less) table', async () => {
     const denied = make({ spaceCannot: true });
     await expect(denied.service.authorizeRead(ctx(), tableNoPage)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
     const allowed = make({ spaceCannot: false });
     await expect(allowed.service.authorizeRead(ctx(), tableNoPage)).resolves.toBeUndefined();
+  });
+
+  it('denies access when the home page is soft-deleted', async () => {
+    const { service, pageRepo } = make({ canView: true });
+    pageRepo.findById.mockResolvedValue({
+      id: 'p1',
+      spaceId: 's1',
+      deletedAt: new Date(),
+    });
+    await expect(
+      service.authorizeRead(ctx(), tableWithPage),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('refuses when there is no authenticated user (public path is separate)', async () => {

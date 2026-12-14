@@ -29,6 +29,7 @@ import {
   AUDIT_SERVICE,
   IAuditService,
 } from '../../../integrations/audit/audit.service';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 
 @Injectable()
 export class SpaceService {
@@ -41,6 +42,7 @@ export class SpaceService {
     @InjectKysely() private readonly db: KyselyDB,
     @InjectQueue(QueueName.ATTACHMENT_QUEUE) private attachmentQueue: Queue,
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
+    private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async createSpace(
@@ -229,6 +231,10 @@ export class SpaceService {
         trx,
       );
     });
+
+    if (updateSpaceDto.disablePublicSharing) {
+      this.eventEmitter?.emit('collab.revoke-all-shares');
+    }
 
     const columnChanges = diffAuditTrackedFields(
       ['name', 'slug', 'description'],

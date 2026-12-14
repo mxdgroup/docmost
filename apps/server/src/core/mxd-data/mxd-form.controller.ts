@@ -19,33 +19,41 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
 } from 'class-validator';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AuthUser } from '../../common/decorators/auth-user.decorator';
 import { AuthWorkspace } from '../../common/decorators/auth-workspace.decorator';
 import { User, Workspace } from '@docmost/db/types/entity.types';
-import { SHARE_PUBLIC_THROTTLER } from '../../integrations/throttle/throttler-names';
+import {
+  AI_CHAT_THROTTLER,
+  AUTH_THROTTLER,
+  SHARE_PUBLIC_THROTTLER,
+} from '../../integrations/throttle/throttler-names';
 import { MxdContext } from './mxd-context';
 import { MxdDataPlatformGuard } from './mxd-data-platform.guard';
 import { MxdFormService } from './services/mxd-form.service';
 
 class CreateFormDto {
-  @IsString() tableId: string;
+  @IsUUID() tableId: string;
   @IsOptional() @IsString() title?: string;
   @IsOptional() @IsString() description?: string;
-  @IsArray() fieldIds: string[];
+  @IsArray() @IsUUID(undefined, { each: true }) fieldIds: string[];
   @IsOptional() @IsString() submitMessage?: string;
   @IsOptional() @IsBoolean() enabled?: boolean;
 }
+class ListFormsDto {
+  @IsUUID() tableId: string;
+}
 class FormIdDto {
-  @IsString() tableId: string;
-  @IsString() formId: string;
+  @IsUUID() tableId: string;
+  @IsUUID() formId: string;
 }
 class UpdateFormDto extends FormIdDto {
   @IsOptional() @IsString() title?: string;
   @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsArray() fieldIds?: string[];
+  @IsOptional() @IsArray() @IsUUID(undefined, { each: true }) fieldIds?: string[];
   @IsOptional() @IsString() submitMessage?: string;
   @IsOptional() @IsBoolean() enabled?: boolean;
 }
@@ -78,7 +86,7 @@ export class MxdFormController {
   @HttpCode(HttpStatus.OK)
   @Post('list')
   list(
-    @Body() dto: { tableId: string },
+    @Body() dto: ListFormsDto,
     @AuthUser() user: User,
     @AuthWorkspace() ws: Workspace,
   ) {
@@ -127,6 +135,7 @@ class SubmitFormDto {
 }
 
 // PUBLIC — no auth. Feature-flag gated + per-IP throttled.
+@SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
 @UseGuards(MxdDataPlatformGuard, ThrottlerGuard)
 @Controller('mxd/public/forms')
 export class MxdPublicFormController {
@@ -135,14 +144,14 @@ export class MxdPublicFormController {
   @HttpCode(HttpStatus.OK)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 60 } })
   @Post('get')
-  get(@Body() dto: PublicFormKeyDto) {
-    return this.formService.getPublicForm(dto.key);
+  get(@Body() dto: PublicFormKeyDto, @AuthWorkspace() workspace: Workspace) {
+    return this.formService.getPublicForm(dto.key, workspace?.id);
   }
 
   @HttpCode(HttpStatus.OK)
   @Throttle({ [SHARE_PUBLIC_THROTTLER]: { ttl: 60_000, limit: 20 } })
   @Post('submit')
-  submit(@Body() dto: SubmitFormDto) {
-    return this.formService.submitForm(dto.key, dto.values);
+  submit(@Body() dto: SubmitFormDto, @AuthWorkspace() workspace: Workspace) {
+    return this.formService.submitForm(dto.key, dto.values, workspace?.id);
   }
 }

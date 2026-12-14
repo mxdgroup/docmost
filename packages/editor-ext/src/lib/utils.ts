@@ -391,10 +391,35 @@ export function sanitizeUrl(url: string | undefined): string {
   return sanitized === "about:blank" ? "" : sanitized;
 }
 
+const INTERNAL_FILE_PATH_RE =
+  /^\/(?:api\/)?files\/(?:shared\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[^/?#\\]+(?:\?[A-Za-z0-9_=&%.+-]*)?$/i;
+
 export function isInternalFileUrl(url: string | undefined): boolean {
   if (!url) return false;
   const normalized = url.trim();
-  return normalized.startsWith("/api/files/") || normalized.startsWith("/files/");
+  if (
+    normalized.includes("..") ||
+    normalized.includes("\\") ||
+    /%2e/i.test(normalized) ||
+    /%2f/i.test(normalized) ||
+    /%5c/i.test(normalized)
+  ) {
+    return false;
+  }
+  return INTERNAL_FILE_PATH_RE.test(normalized);
+}
+
+const SAFE_CSS_COLOR_RE =
+  /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\(\s*[\d.%\s,/+-]+\)|var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z]{3,24})$/;
+
+export function sanitizeCssColor(color: unknown): string | null {
+  if (typeof color !== "string") return null;
+  const trimmed = color.trim();
+  if (!trimmed || trimmed.length > 64) return null;
+  if (/[;{}'"`\\<>()]/.test(trimmed.replace(/^(?:rgb|hsl)a?\([^()]*\)$|^var\(--[a-zA-Z0-9_-]+\)$/, ""))) {
+    return null;
+  }
+  return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : null;
 }
 
 const alphabet = "abcdefghijklmnopqrstuvwxyz";

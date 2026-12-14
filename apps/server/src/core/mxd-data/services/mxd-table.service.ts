@@ -36,7 +36,7 @@ export class MxdTableService {
     input: { pageId: string; title?: string },
   ): Promise<MxdTable> {
     const page = await this.pageRepo.findById(input.pageId);
-    if (!page || page.workspaceId !== ctx.workspaceId) {
+    if (!page || page.deletedAt || page.workspaceId !== ctx.workspaceId) {
       throw new ForbiddenException('Page not found in this workspace');
     }
     await this.access.authorizePageWrite(ctx, page as any);

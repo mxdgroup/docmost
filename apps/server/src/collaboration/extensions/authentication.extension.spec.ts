@@ -160,6 +160,15 @@ describe('AuthenticationExtension share-collab branch', () => {
     expect(shareRepo.findById).not.toHaveBeenCalled();
   });
 
+  it('rejects malformed or non-canonical documentName (prevents revocation bypass)', async () => {
+    const { ext } = build({ tokenPayload: validPayload, share: editShare });
+    for (const badDoc of [`x.${PAGE}.evil`, `page.${PAGE}.extra`, 'page.slug123', PAGE]) {
+      await expect(
+        ext.onAuthenticate(payloadFor({ documentName: badDoc })),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+    }
+  });
+
   it('rejects view-mode (and legacy null-mode) shares', async () => {
     for (const mode of ['view', null]) {
       const { ext } = build({

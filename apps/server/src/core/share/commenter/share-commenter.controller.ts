@@ -9,12 +9,16 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { FastifyReply } from 'fastify';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Workspace } from '@docmost/db/types/entity.types';
 import { AuthWorkspace } from '../../../common/decorators/auth-workspace.decorator';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { Public } from '../../../common/decorators/public.decorator';
-import { SHARE_PUBLIC_THROTTLER } from '../../../integrations/throttle/throttler-names';
+import {
+  AI_CHAT_THROTTLER,
+  AUTH_THROTTLER,
+  SHARE_PUBLIC_THROTTLER,
+} from '../../../integrations/throttle/throttler-names';
 import { EnvironmentService } from '../../../integrations/environment/environment.service';
 import {
   COMMENTER_COOKIE,
@@ -28,6 +32,7 @@ import {
 
 // MXD: commenter-account sign-in for public share links (email magic link).
 // All routes are public and throttled; none of them grant Docmost access.
+@SkipThrottle({ [AUTH_THROTTLER]: true, [AI_CHAT_THROTTLER]: true })
 @UseGuards(JwtAuthGuard)
 @Controller('shares/commenter')
 export class ShareCommenterController {
@@ -71,6 +76,7 @@ export class ShareCommenterController {
       await this.commenterService.verifySignIn({
         workspaceId: workspace.id,
         token: dto.token,
+        shareId: dto.shareId,
         guestComments: dto.guestComments,
       });
     res.setCookie(COMMENTER_COOKIE, sessionToken, {

@@ -13,6 +13,7 @@ import {
 } from '@docmost/db/repos/mxd-data/mxd-record.repo';
 import { MxdViewRepo } from '@docmost/db/repos/mxd-data/mxd-view.repo';
 import { MxdRecordHistoryRepo } from '@docmost/db/repos/mxd-data/mxd-record-history.repo';
+import { UserRepo } from '@docmost/db/repos/user/user.repo';
 import {
   MxdField,
   MxdRecord,
@@ -60,6 +61,7 @@ export class MxdRecordService {
     private readonly compute: MxdComputeService,
     private readonly eventEmitter: EventEmitter2,
     private readonly historyRepo: MxdRecordHistoryRepo,
+    private readonly userRepo?: UserRepo,
   ) {}
 
   // Append an immutable audit entry for a record mutation. Failure to log must
@@ -151,10 +153,11 @@ export class MxdRecordService {
   // table is rejected, not silently ignored — IDOR + integrity, roadmap §9).
   // relation/computed fields cannot be written as cells. Returns the normalized
   // { fieldId: value } map.
-  private validateCells(
+  private async validateCells(
+    ctx: MxdContext,
     fields: MxdField[],
     cells: Record<string, unknown>,
-  ): Record<string, unknown> {
+  ): Promise<Record<string, unknown>> {
     const byId = new Map(fields.map((f) => [f.id, f]));
     const out: Record<string, unknown> = {};
     for (const [fieldId, raw] of Object.entries(cells ?? {})) {
@@ -176,7 +179,19 @@ export class MxdRecordService {
         );
       }
       try {
-        out[fieldId] = type.normalize(raw, (field.config ?? {}) as FieldConfig);
+        const normalized = type.normalize(
+          raw,
+          (field.config ?? {}) as FieldConfig,
+        );
+        if (field.type === 'user' && typeof normalized === 'string' && this.userRepo) {
+          const member = await this.userRepo.findById(normalized, ctx.workspaceId);
+          if (!member || member.deletedAt || member.deactivatedAt) {
+            throw new BadRequestException(
+              `${field.name}: user does not belong to this workspace`,
+            );
+          }
+        }
+        out[fieldId] = normalized;
       } catch (err) {
         if (err instanceof FieldValidationError) {
           throw new BadRequestException(`${field.name}: ${err.message}`);
@@ -225,7 +240,7 @@ export class MxdRecordService {
       if (!table) throw new NotFoundException('Table not found');
     }
     const fields = await this.fieldRepo.listByTable(ctx.workspaceId, tableId);
-    const data = this.validateCells(fields, cells);
+    const data = await this.validateCells(ctx, fields, cells);
     const position = (await this.recordRepo.maxPosition(
       ctx.workspaceId,
       tableId,
@@ -418,16 +433,61 @@ export class MxdRecordService {
     expectedVersion: number,
     cellPatch: Record<string, unknown>,
   ): Promise<MxdRecord> {
-    await this.requireTableWrite(ctx, tableId);
+    return this.updateRecordCore(
+      ctx,
+      tableId,
+      recordId,
+      expectedVersion,
+      cellPatch,
+      true,
+    );
+  }
+
+  async updateFromTrustedSource(
+    ctx: MxdContext,
+    tableId: string,
+    recordId: string,
+    expectedVersion: number,
+    cellPatch: Record<string, unknown>,
+  ): Promise<MxdRecord> {
+    return this.updateRecordCore(
+      ctx,
+      tableId,
+      recordId,
+      expectedVersion,
+      cellPatch,
+      false,
+    );
+  }
+
+  private async updateRecordCore(
+    ctx: MxdContext,
+    tableId: string,
+    recordId: string,
+    expectedVersion: number,
+    cellPatch: Record<string, unknown>,
+    authorize: boolean,
+  ): Promise<MxdRecord> {
+    if (authorize) {
+      await this.requireTableWrite(ctx, tableId);
+    } else {
+      const table = await this.tableRepo.findById(ctx.workspaceId, tableId);
+      if (!table) throw new NotFoundException('Table not found');
+    }
     const current = await this.recordRepo.findById(
       ctx.workspaceId,
       tableId,
       recordId,
     );
     if (!current) throw new NotFoundException('Record not found');
+    if (current.version !== expectedVersion) {
+      throw new ConflictException(
+        'Record was modified by someone else — reload and retry',
+      );
+    }
 
     const fields = await this.fieldRepo.listByTable(ctx.workspaceId, tableId);
-    const patch = this.validateCells(fields, cellPatch);
+    const patch = await this.validateCells(ctx, fields, cellPatch);
     const merged = { ...((current.data as object) ?? {}), ...patch };
 
     const updated = await this.recordRepo.updateWithVersion(
@@ -458,7 +518,17 @@ export class MxdRecordService {
       'record_updated',
       Object.keys(patch),
     );
-    return updated;
+    // Re-read if automations updated the record further, then enrich computed
+    // cells so callers never receive stale versions or blank formula fields.
+    const latest = await this.recordRepo.findById(
+      ctx.workspaceId,
+      tableId,
+      recordId,
+    );
+    const effective =
+      latest && latest.version >= updated.version ? latest : updated;
+    const [enriched] = await this.compute.enrich(ctx, fields, [effective]);
+    return enriched ?? effective;
   }
 
   async deleteRecord(

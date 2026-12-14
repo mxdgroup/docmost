@@ -111,6 +111,18 @@ export class MxdRecordLinkRepo {
       .execute();
   }
 
+  async deleteByField(
+    workspaceId: string,
+    fieldId: string,
+    trx?: KyselyTransaction,
+  ): Promise<void> {
+    await dbOrTx(this.db, trx)
+      .deleteFrom('mxdRecordLinks')
+      .where('workspaceId', '=', workspaceId)
+      .where('fieldId', '=', fieldId)
+      .execute();
+  }
+
   // Remove every edge touching a record (either endpoint) — used when a record
   // is hard-deleted. Soft delete leaves edges intact for recovery.
   async deleteForRecord(

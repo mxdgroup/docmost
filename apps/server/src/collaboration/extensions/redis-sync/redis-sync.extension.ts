@@ -9,6 +9,7 @@ import {
 } from '@hocuspocus/server';
 import RedisClient from 'ioredis';
 import { readVarString } from 'lib0/decoding.js';
+import { getPageId } from '../../collaboration.util';
 import { CollabProxySocket } from './collab-proxy-socket';
 import {
   BaseWebSocket,
@@ -220,20 +221,31 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
   };
 
   async maintainLock(documentName: string) {
+    // Compare-and-expire: only extend the lock if this server still owns it.
+    const renewScript =
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
     this.locks[documentName] = setInterval(() => {
-      this.pub.set(
-        this.getKey(documentName),
-        this.serverId,
-        'PX',
-        this.lockTTL,
-      );
+      this.pub
+        .eval(
+          renewScript,
+          1,
+          this.getKey(documentName),
+          this.serverId,
+          this.lockTTL,
+        )
+        .catch(() => {});
     }, this.lockTTL / 2);
   }
 
   async releaseLock(documentName: string) {
     clearInterval(this.locks[documentName]);
     delete this.locks[documentName];
-    return this.pub.del(this.getKey(documentName));
+    // Compare-and-delete: never delete a lock now owned by another server.
+    const releaseScript =
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+    return this.pub
+      .eval(releaseScript, 1, this.getKey(documentName), this.serverId)
+      .catch(() => 0);
   }
 
   private async handleEventLocally<TName extends Extract<keyof TCE, string>>(
@@ -275,10 +287,15 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
       this.pub.publish(`${this.msgChannel}:${proxyTo}`, msg);
       // @ts-ignore
       const { promise, resolve, reject } = Promise.withResolvers();
-      this.pendingReplies[replyId] = resolve;
-      setTimeout(() => {
+      const timeout = setTimeout(() => {
+        delete this.pendingReplies[replyId];
         reject('TIMEOUT');
       }, this.customEventTTL);
+      timeout.unref?.();
+      this.pendingReplies[replyId] = (res: any) => {
+        clearTimeout(timeout);
+        resolve(res);
+      };
       return promise as Promise<ReturnType<TCE[TName]>>;
     }
     // This server owns the document, but hocuspocus hasn't loaded it yet
@@ -315,8 +332,20 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     detachableMsg: ArrayBuffer,
   ) {
     const message = new Uint8Array(detachableMsg.slice());
-    const tmpMsg = new IncomingMessage(detachableMsg);
-    const documentName = readVarString(tmpMsg.decoder);
+    let documentName: string;
+    try {
+      const tmpMsg = new IncomingMessage(detachableMsg);
+      documentName = readVarString(tmpMsg.decoder);
+    } catch {
+      ws.close(1003, 'Invalid collaboration frame');
+      return;
+    }
+    // Reject malformed/non-UUID document names before claiming Redis locks so
+    // unauthenticated clients cannot flood Redis lock keys.
+    if (!getPageId(documentName)) {
+      ws.close(4403, 'Invalid document name');
+      return;
+    }
     const isDocLoadedOnInstance = this.instance.documents.has(documentName);
 
     if (isDocLoadedOnInstance) {

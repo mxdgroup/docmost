@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { LicenseCheckService } from '../../../integrations/environment/license-check.service';
 import { UserSessionRepo } from '@docmost/db/repos/session/user-session.repo';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { CreateWorkspaceDto } from '../dto/create-workspace.dto';
 import { UpdateWorkspaceDto } from '../dto/update-workspace.dto';
 import { SpaceService } from '../../space/services/space.service';
@@ -73,6 +74,7 @@ export class WorkspaceService {
     @InjectQueue(QueueName.AI_QUEUE) private aiQueue: Queue,
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
     private userSessionRepo: UserSessionRepo,
+    private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async findById(workspaceId: string) {
@@ -557,6 +559,10 @@ export class WorkspaceService {
         trx,
       );
     });
+
+    if (after.disablePublicSharing === true) {
+      this.eventEmitter?.emit('collab.revoke-all-shares');
+    }
 
     if (after.aiSearch === true) {
       await this.aiQueue.add(QueueJob.WORKSPACE_CREATE_EMBEDDINGS, {

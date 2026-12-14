@@ -3,7 +3,9 @@ import { IncomingMessage } from 'http';
 import WebSocket from 'ws';
 import { AuthenticationExtension } from './extensions/authentication.extension';
 import { PersistenceExtension } from './extensions/persistence.extension';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
+import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { EnvironmentService } from '../integrations/environment/environment.service';
 import {
   createRetryStrategy,
@@ -28,6 +30,7 @@ import {
 
 @Injectable()
 export class CollaborationGateway {
+  private readonly logger = new Logger(CollaborationGateway.name);
   private readonly hocuspocus: Hocuspocus;
   private redisConfig: RedisConfig;
   // @ts-ignore
@@ -41,6 +44,7 @@ export class CollaborationGateway {
     private loggerExtension: LoggerExtension,
     private environmentService: EnvironmentService,
     private collabEventsService: CollaborationHandler,
+    private readonly pageRepo?: PageRepo,
   ) {
     this.redisConfig = parseRedisUrl(this.environmentService.getRedisUrl());
     this.withRedis = !this.environmentService.isCollabDisableRedis();
@@ -139,6 +143,81 @@ export class CollaborationGateway {
 
   getDocumentCount() {
     return this.hocuspocus.getDocumentsCount();
+  }
+
+  @OnEvent('collab.revoke-page-shares')
+  async onRevokePageShares(payload: {
+    pageId?: string;
+    pageIds?: string[];
+    includeDescendants?: boolean;
+  }): Promise<void> {
+    try {
+      const ids = new Set<string>(payload.pageIds ?? []);
+      if (payload.pageId) {
+        ids.add(payload.pageId);
+        if (payload.includeDescendants && this.pageRepo) {
+          const descendants = await this.pageRepo.getPageAndDescendants(
+            payload.pageId,
+            { includeContent: false },
+          );
+          for (const p of descendants) ids.add(p.id);
+        }
+      }
+      await Promise.all(
+        Array.from(ids).map((id) =>
+          this.handleYjsEvent('revokeShareSessions', `page.${id}`, {}),
+        ),
+      );
+    } catch (error) {
+      this.logger.warn(`Failed to revoke page share sessions: ${error}`);
+    }
+  }
+
+  @OnEvent('collab.revoke-all-shares')
+  async onRevokeAllShares(): Promise<void> {
+    try {
+      const docNames = Array.from(this.hocuspocus.documents.keys());
+      await Promise.all(
+        docNames.map((docName) =>
+          this.handleYjsEvent('revokeShareSessions', docName, {}),
+        ),
+      );
+    } catch (error) {
+      this.logger.warn(`Failed to revoke all share sessions: ${error}`);
+    }
+  }
+
+  @OnEvent('collab.revoke-member-sessions')
+  async onRevokeMemberSessions(payload: {
+    pageId?: string;
+    pageIds?: string[];
+    includeDescendants?: boolean;
+    userId?: string;
+    exceptUserId?: string;
+  }): Promise<void> {
+    try {
+      const ids = new Set<string>(payload.pageIds ?? []);
+      if (payload.pageId) {
+        ids.add(payload.pageId);
+        if (payload.includeDescendants && this.pageRepo) {
+          const descendants = await this.pageRepo.getPageAndDescendants(
+            payload.pageId,
+            { includeContent: false },
+          );
+          for (const p of descendants) ids.add(p.id);
+        }
+      }
+      await Promise.all(
+        Array.from(ids).map((id) =>
+          this.handleYjsEvent('revokeMemberSessions', `page.${id}`, {
+            userId: payload.userId,
+            exceptUserId: payload.exceptUserId,
+          }),
+        ),
+      );
+    } catch (error) {
+      this.logger.warn(`Failed to revoke member sessions: ${error}`);
+    }
   }
 
   handleYjsEvent<TName extends keyof CollabEventHandlers>(

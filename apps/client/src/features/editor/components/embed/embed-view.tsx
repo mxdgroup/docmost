@@ -35,12 +35,31 @@ export default function EmbedView(props: NodeViewProps) {
   const { node, selected, updateAttributes, editor } = props;
   const { src, provider, width: nodeWidth, height: nodeHeight } = node.attrs;
 
-  const embedUrl = useMemo(() => {
-    if (src) {
-      return getEmbedUrlAndProvider(src).embedUrl;
+  const embedMeta = useMemo(() => {
+    if (!src) return null;
+    const resolved = getEmbedUrlAndProvider(src);
+    const sanitized = sanitizeUrl(resolved.embedUrl);
+    if (!sanitized) return null;
+    try {
+      const parsed = new URL(sanitized);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return null;
+      }
+      // Never embed same-origin pages inside an editor iframe (prevents
+      // sandbox escape and clickjacking/session reuse).
+      if (
+        typeof window !== "undefined" &&
+        parsed.origin === window.location.origin
+      ) {
+        return null;
+      }
+      return { embedUrl: parsed.href, provider: resolved.provider };
+    } catch {
+      return null;
     }
-    return null;
   }, [src]);
+  const embedUrl = embedMeta?.embedUrl ?? null;
+  const isGenericIframe = embedMeta?.provider === "iframe";
 
   const embedForm = useForm<{ url: string }>({
     initialValues: {
@@ -101,10 +120,15 @@ export default function EmbedView(props: NodeViewProps) {
           >
             <iframe
               className={classes.embedIframe}
-              src={sanitizeUrl(embedUrl)}
-              allow="encrypted-media; clipboard-read; clipboard-write; picture-in-picture;"
+              src={embedUrl}
+              allow="encrypted-media; picture-in-picture;"
               loading="lazy"
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+              referrerPolicy="no-referrer"
+              sandbox={
+                isGenericIframe
+                  ? "allow-scripts allow-forms allow-popups"
+                  : "allow-scripts allow-same-origin allow-forms allow-popups"
+              }
               allowFullScreen
               frameBorder="0"
             />

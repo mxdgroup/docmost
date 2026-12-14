@@ -87,7 +87,20 @@ export class SearchService {
       // search in shares
       const shareId = searchParams.shareId;
       const share = await this.shareRepo.findById(shareId);
-      if (!share || share.workspaceId !== opts.workspaceId) {
+      if (!share || share.deletedAt || share.workspaceId !== opts.workspaceId) {
+        return { items: [] };
+      }
+
+      const sharingAllowed = await this.shareRepo.isSharingAllowed(
+        share.workspaceId,
+        share.spaceId,
+      );
+      if (!sharingAllowed) {
+        return { items: [] };
+      }
+
+      const rootPage = await this.pageRepo.findById(share.pageId);
+      if (!rootPage || rootPage.deletedAt) {
         return { items: [] };
       }
 

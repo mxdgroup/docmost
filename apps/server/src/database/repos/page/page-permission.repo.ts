@@ -90,6 +90,18 @@ export class PagePermissionRepo {
       .executeTakeFirst();
   }
 
+  async lockPageAccess(
+    pageAccessId: string,
+    trx: KyselyTransaction,
+  ): Promise<void> {
+    await trx
+      .selectFrom('pageAccess')
+      .select('id')
+      .where('id', '=', pageAccessId)
+      .forUpdate()
+      .executeTakeFirst();
+  }
+
   async findPagePermissionByGroupId(
     pageAccessId: string,
     groupId: string,
@@ -865,13 +877,25 @@ export class PagePermissionRepo {
       .withRecursive('ancestors', (qb) =>
         qb
           .selectFrom('pages')
-          .select(['pages.id as ancestorId', 'pages.parentPageId'])
+          .select([
+            'pages.id as ancestorId',
+            'pages.parentPageId',
+            sql<string[]>`ARRAY[pages.id]`.as('path'),
+            sql<number>`0`.as('depth'),
+          ])
           .where('pages.id', '=', pageId)
           .unionAll((eb) =>
             eb
               .selectFrom('pages')
               .innerJoin('ancestors', 'ancestors.parentPageId', 'pages.id')
-              .select(['pages.id as ancestorId', 'pages.parentPageId']),
+              .select([
+                'pages.id as ancestorId',
+                'pages.parentPageId',
+                sql<string[]>`ancestors.path || pages.id`.as('path'),
+                sql<number>`ancestors.depth + 1`.as('depth'),
+              ])
+              .where(sql<SqlBool>`NOT (pages.id = ANY(ancestors.path))`)
+              .where('ancestors.depth', '<', 100),
           ),
       )
       .selectFrom('ancestors')

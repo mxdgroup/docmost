@@ -117,4 +117,23 @@ describe("Docs analytics privacy boundary", () => {
     expect(consentDenied("mxd_consent=granted")).toBe(false);
     expect(consentDenied("")).toBe(false);
   });
+  it("strips secret bearer query params from $current_url while keeping benign params", () => {
+    const reset = redactEvent(
+      { event: "$pageview", properties: {} },
+      "https://docs.mxd.digital/password-reset?token=super-secret-reset&view=1",
+      false,
+    );
+    expect(reset?.properties).toMatchObject({
+      $current_url: "https://docs.mxd.digital/password-reset?view=1",
+    });
+
+    const commenter = redactEvent(
+      { event: "$pageview", properties: {} },
+      "https://docs.mxd.digital/share/abc/p/page-1?commenterSignIn=magic-secret&jwt=tok#sec",
+      false,
+    );
+    expect(commenter?.properties).toMatchObject({
+      $current_url: "https://docs.mxd.digital/share/abc/p/page-1#sec",
+    });
+  });
 });

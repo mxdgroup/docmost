@@ -42,8 +42,8 @@ renders the editor with `contenteditable=true`).
 ```sql
 update shares set mode='edit' where key='<share-key>';   -- or 'comment' / 'view'
 ```
-On the box: `cd /root/docmost && docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "..."'`
-Applied 2026-08-14 to share `kd1h73carq` (Daily standup tree) so it is editable via its public link.
+On the production host: `docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "..."'`
+Applied 2026-08-14 to the Daily standup tree share (`<redacted-share-key>`) so it is editable via its public link.
 
 
 ### Resolution (v0.95.0-mxd.5, deployed 2026-08-14)

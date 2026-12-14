@@ -86,6 +86,7 @@ export async function requestCommenterSignInLink(data: {
 
 export async function verifyCommenterSignIn(data: {
   token: string;
+  shareId?: string;
   guestComments: { commentId: string; guestToken: string }[];
 }): Promise<{ commenter: ShareCommenter; claimed: number }> {
   const req = await api.post<{ commenter: ShareCommenter; claimed: number }>(

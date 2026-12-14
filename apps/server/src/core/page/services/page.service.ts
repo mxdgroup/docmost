@@ -817,6 +817,9 @@ export class PageService {
     } else {
       // changing the page's parent
       if (dto.parentPageId) {
+        if (dto.parentPageId === movedPage.id) {
+          throw new BadRequestException('Cannot move a page into itself');
+        }
         const parentPage = await this.pageRepo.findById(dto.parentPageId);
         if (
           !parentPage ||
@@ -824,6 +827,42 @@ export class PageService {
           parentPage.spaceId !== movedPage.spaceId
         ) {
           throw new NotFoundException('Parent page not found');
+        }
+        // Reject moving a page under one of its own descendants (prevents
+        // parent_page_id cycles that cause infinite recursive CTE loops).
+        const ancestorRows = await this.db
+          .withRecursive('target_ancestors', (qb) =>
+            qb
+              .selectFrom('pages')
+              .select([
+                'id',
+                'parentPageId',
+                sql<string[]>`ARRAY[id]`.as('path'),
+                sql<number>`0`.as('depth'),
+              ])
+              .where('id', '=', parentPage.id)
+              .unionAll((exp) =>
+                exp
+                  .selectFrom('pages as p')
+                  .innerJoin('target_ancestors as ta', 'ta.parentPageId', 'p.id')
+                  .select([
+                    'p.id',
+                    'p.parentPageId',
+                    sql<string[]>`ta.path || p.id`.as('path'),
+                    sql<number>`ta.depth + 1`.as('depth'),
+                  ])
+                  .where(sql<boolean>`NOT (p.id = ANY(ta.path))`)
+                  .where('ta.depth', '<', 100),
+              ),
+          )
+          .selectFrom('target_ancestors')
+          .select('id')
+          .where('id', '=', movedPage.id)
+          .execute();
+        if (ancestorRows.length > 0) {
+          throw new BadRequestException(
+            'Cannot move a page into its own descendant',
+          );
         }
         parentPageId = parentPage.id;
       }
@@ -836,6 +875,15 @@ export class PageService {
       },
       dto.pageId,
     );
+
+    // Moving a page across parent subtrees may take it out of a public share
+    // scope; revoke active share sessions on the moved subtree so they re-verify.
+    if (parentPageId !== undefined) {
+      this.eventEmitter.emit('collab.revoke-page-shares', {
+        pageId: movedPage.id,
+        includeDescendants: true,
+      });
+    }
   }
 
   async getPageBreadCrumbs(childPageId: string) {
@@ -853,6 +901,8 @@ export class PageService {
             'parentPageId',
             'spaceId',
             'deletedAt',
+            sql<string[]>`ARRAY[id]`.as('path'),
+            sql<number>`0`.as('depth'),
           ])
           .where('id', '=', childPageId)
           .where('deletedAt', 'is', null)
@@ -869,13 +919,27 @@ export class PageService {
                 'p.parentPageId',
                 'p.spaceId',
                 'p.deletedAt',
+                sql<string[]>`pa.path || p.id`.as('path'),
+                sql<number>`pa.depth + 1`.as('depth'),
               ])
               .innerJoin('page_ancestors as pa', 'pa.parentPageId', 'p.id')
-              .where('p.deletedAt', 'is', null),
+              .where('p.deletedAt', 'is', null)
+              .where(sql<boolean>`NOT (p.id = ANY(pa.path))`)
+              .where('pa.depth', '<', 100),
           ),
       )
       .selectFrom('page_ancestors')
-      .selectAll('page_ancestors')
+      .select([
+        'page_ancestors.id',
+        'page_ancestors.slugId',
+        'page_ancestors.title',
+        'page_ancestors.icon',
+        'page_ancestors.isBase',
+        'page_ancestors.position',
+        'page_ancestors.parentPageId',
+        'page_ancestors.spaceId',
+        'page_ancestors.deletedAt',
+      ])
       .select((eb) =>
         eb
           .exists(

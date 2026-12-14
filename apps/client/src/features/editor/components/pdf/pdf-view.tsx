@@ -21,6 +21,8 @@ export default function PdfView(props: NodeViewProps) {
 
   const safeSrc = useMemo(() => {
     if (!src || !isInternalFileUrl(src)) return null;
+    const pathOnly = src.split("?")[0].split("#")[0].toLowerCase();
+    if (!pathOnly.endsWith(".pdf")) return null;
     return getFileUrl(src);
   }, [src]);
 
@@ -136,6 +138,7 @@ export default function PdfView(props: NodeViewProps) {
             className={classes.pdfIframe}
             src={safeSrc}
             loading="lazy"
+            referrerPolicy="no-referrer"
             frameBorder="0"
             onError={() => setHasError(true)}
             onLoad={(e) => {

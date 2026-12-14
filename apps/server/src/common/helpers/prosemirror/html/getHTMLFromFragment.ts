@@ -31,7 +31,21 @@ export function getHTMLFromFragment(
     return wrap.innerHTML;
   }
 
-  const localWindow = new Window();
+  const localWindow = new Window({
+    settings: {
+      enableJavaScriptEvaluation: false,
+      disableJavaScriptFileLoading: true,
+      enableCSSFileLoading: false,
+      enableImageFileLoading: false,
+      disableIframePageLoading: true,
+      disableComputedStyleRendering: true,
+      navigation: {
+        disableMainFrameNavigation: true,
+        disableChildFrameNavigation: true,
+        disableChildPageNavigation: true,
+      },
+    },
+  });
   let result: string;
 
   try {

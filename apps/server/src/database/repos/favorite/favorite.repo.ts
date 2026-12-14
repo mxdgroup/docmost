@@ -174,7 +174,18 @@ export class FavoriteRepo {
     await db
       .deleteFrom('favorites')
       .where('userId', 'in', userIds)
-      .where('spaceId', '=', spaceId)
+      .where((eb) =>
+        eb.or([
+          eb('spaceId', '=', spaceId),
+          eb.exists(
+            eb
+              .selectFrom('pages')
+              .select(sql`1`.as('one'))
+              .whereRef('pages.id', '=', 'favorites.pageId')
+              .where('pages.spaceId', '=', spaceId),
+          ),
+        ]),
+      )
       .where('userId', 'not in', usersWithAccess)
       .execute();
   }
@@ -238,6 +249,7 @@ export class FavoriteRepo {
           'pages.icon',
           'pages.isBase',
           'pages.spaceId',
+          'pages.deletedAt',
         ])
         .whereRef('pages.id', '=', 'favorites.pageId'),
     ).as('page');

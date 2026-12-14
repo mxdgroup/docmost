@@ -57,6 +57,18 @@ function make(over: any = {}) {
         ? over.isSharingAllowed
         : jest.fn().mockResolvedValue(true),
   };
+  const pageRepo = {
+    findById: jest.fn().mockResolvedValue(
+      'page' in over
+        ? over.page
+        : { id: 'p1', workspaceId: 'ws1', deletedAt: null },
+    ),
+  };
+  const pagePermissionRepo = {
+    hasRestrictedAncestor: jest
+      .fn()
+      .mockResolvedValue('restricted' in over ? over.restricted : false),
+  };
   const service = new MxdFormService(
     formRepo as any,
     tableRepo as any,
@@ -64,8 +76,19 @@ function make(over: any = {}) {
     access as any,
     recordService as any,
     shareRepo as any,
+    pageRepo as any,
+    pagePermissionRepo as any,
   );
-  return { service, formRepo, tableRepo, access, recordService, shareRepo };
+  return {
+    service,
+    formRepo,
+    tableRepo,
+    access,
+    recordService,
+    shareRepo,
+    pageRepo,
+    pagePermissionRepo,
+  };
 }
 
 describe('MxdFormService — authenticated', () => {
@@ -131,6 +154,7 @@ describe('MxdFormService — public', () => {
     expect(anonCtx.userId).toBeNull();
     expect(anonCtx.guestName).toBe('Form');
     expect(anonCtx.workspaceId).toBe('ws1');
+    expect(anonCtx.trustedAutomationTableId).toBe('t1');
   });
 
   it('submit rejects a value for a field not on the form (even if it exists)', async () => {
@@ -158,6 +182,23 @@ describe('MxdFormService — public', () => {
     );
     expect(isSharingAllowed).toHaveBeenCalledWith('ws1', 's1');
     expect(tableRepo.findById).toHaveBeenCalled();
+  });
+
+  it('404s when the table home page is restricted, deleted, or cross-workspace', async () => {
+    const restricted = make({ restricted: true });
+    await expect(restricted.service.getPublicForm('k1', 'ws1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    const deleted = make({
+      page: { id: 'p1', workspaceId: 'ws1', deletedAt: new Date() },
+    });
+    await expect(deleted.service.submitForm('k1', { f_name: 'x' }, 'ws1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    const wrongWs = make();
+    await expect(wrongWs.service.getPublicForm('k1', 'ws_other')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 });
 
