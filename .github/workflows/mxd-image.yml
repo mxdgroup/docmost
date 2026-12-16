@@ -71,13 +71,15 @@ jobs:
           src/collaboration/extensions/public-share-collaboration.spec.ts
           src/core/attachment/services/guest-upload.spec.ts
           src/core/page/page-access
+          src/core/page/transclusion/spec/transclusion-unsync.util.spec.ts
           src/core/mxd-data
+          src/core/mxd-file-viewer
           src/integrations/mail/mail.service.spec.ts
           --ci
 
-      - name: Analytics identity and privacy tests
+      - name: Analytics identity and file viewer client tests
         working-directory: apps/client
-        run: pnpm vitest run src/features/analytics
+        run: pnpm vitest run src/features/analytics src/features/file-viewer
 
   mxd-db-check:
     # DB-backed verification of the data-platform migration + repo scoping
@@ -117,6 +119,11 @@ jobs:
         env:
           MXD_TEST_DB_URL: postgresql://t:t@localhost:5432/t
         run: pnpm exec tsx test/mxd-data/mxd-data-query-db-check.ts
+      - name: Multi-format file viewer migration + scoping check
+        working-directory: apps/server
+        env:
+          MXD_TEST_DB_URL: postgresql://t:t@localhost:5432/t
+        run: pnpm exec tsx test/mxd-file-viewer/mxd-file-viewer-db-check.ts
 
   mxd-e2e:
     # Full-stack E2E: boots the assembled server (flag on) against real Postgres
@@ -194,6 +201,82 @@ jobs:
             echo "=== server log tail ==="; tail -50 /tmp/mxd-server.log; exit 1;
           }
 
+  mxd-viewer-browser-e2e:
+    # Repeatable cross-browser E2E (Chromium, Firefox, WebKit) against built
+    # Docmost + isolated @docmost/viewer over local HTTPS (docs.localhost +
+    # *.viewer.localhost) using only synthetic fixtures.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: t
+          POSTGRES_PASSWORD: t
+          POSTGRES_DB: t
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U t"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build all apps and packages
+        run: pnpm run build
+      - name: Install Playwright browsers (Chromium, Firefox, WebKit)
+        run: |
+          mkdir -p /tmp/pw-runner
+          npm --prefix /tmp/pw-runner install --no-save playwright@1.52.0
+          /tmp/pw-runner/node_modules/.bin/playwright install --with-deps chromium firefox webkit
+      - name: Boot Docmost + Viewer and run cross-browser E2E
+        env:
+          DATABASE_URL: postgresql://t:t@localhost:5432/t
+          REDIS_URL: redis://127.0.0.1:6379
+          APP_SECRET: ci_viewer_e2e_secret_0123456789abcdef0123456789abcdef
+          MXD_FILE_VIEWER_INTERNAL_SECRET: ci_viewer_internal_0123456789abcdef0123456789abcdef
+          PORT: "3000"
+          APP_URL: https://docs.localhost:8443
+          NODE_ENV: production
+          STORAGE_DRIVER: local
+          MXD_FILE_VIEWER_ENABLED: "true"
+          MXD_FILE_VIEWER_ORIGIN: https://viewer.localhost:8443
+          MXD_FILE_VIEWER_SUBDOMAIN_ISOLATION: "true"
+          MXD_FILE_VIEWER_ALLOW_PUBLIC_ACTIVE: "false"
+          MAIL_DRIVER: log
+          DISABLE_TELEMETRY: "true"
+          PLAYWRIGHT_MODULE: /tmp/pw-runner/node_modules/playwright
+          DOCMOST_INTERNAL_URL: http://127.0.0.1:3000
+          VIEWER_INTERNAL_URL: http://127.0.0.1:3100
+          E2E_HTTPS_PORT: "8443"
+          E2E_BROWSERS: chromium,firefox,webkit
+        run: |
+          mkdir -p /tmp/mxd-ci-work/a/b /tmp/mxd-ci-work/data/storage
+          (cd /tmp/mxd-ci-work/a/b && node "$GITHUB_WORKSPACE/apps/server/dist/main.js" > /tmp/mxd-ci-docmost.log 2>&1) &
+          (cd "$GITHUB_WORKSPACE/apps/viewer" && PORT=3100 DOCMOST_APP_ORIGIN=https://docs.localhost:8443 DOCMOST_INTERNAL_URL=http://127.0.0.1:3000 VIEWER_COOKIE_SECURE=true node dist/index.js > /tmp/mxd-ci-viewer.log 2>&1) &
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:3000/api/health && curl -sf -o /dev/null http://127.0.0.1:3100/health && break
+            sleep 2
+          done
+          node apps/server/test/mxd-file-viewer/file-viewer-browser-e2e.mjs || {
+            echo "=== docmost log tail ==="; tail -50 /tmp/mxd-ci-docmost.log;
+            echo "=== viewer log tail ==="; tail -50 /tmp/mxd-ci-viewer.log;
+            exit 1;
+          }
+
   build:
     runs-on: ubuntu-latest
     needs:
@@ -201,6 +284,7 @@ jobs:
       - fork-tests
       - mxd-db-check
       - mxd-e2e
+      - mxd-viewer-browser-e2e
     steps:
       - uses: actions/checkout@v4
 
@@ -229,6 +313,8 @@ jobs:
           load: true
           push: false
           tags: ghcr.io/mxdgroup/docmost:scan-candidate
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -260,6 +346,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
           cache-from: type=gha
 
       - name: SBOM (attached as workflow artifact)
@@ -285,4 +373,93 @@ jobs:
             echo "- base image (from Dockerfile FROM):"
             grep -m2 '^FROM' Dockerfile | sed 's/^/  - `/;s/$/`/'
             docker buildx imagetools inspect ghcr.io/mxdgroup/docmost@${{ steps.push.outputs.digest }} | sed -n '1,8p' | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-viewer:
+    runs-on: ubuntu-latest
+    needs:
+      - ee-clean-room
+      - fork-tests
+      - mxd-db-check
+      - mxd-e2e
+      - mxd-viewer-browser-e2e
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/mxdgroup/docmost-viewer
+          tags: |
+            type=ref,event=tag
+            type=sha,prefix=mxd-main-,enable=${{ github.ref == 'refs/heads/mxd-main' }}
+
+      - name: Build viewer (local, for scan)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.viewer
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ghcr.io/mxdgroup/docmost-viewer:scan-candidate
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
+          cache-from: type=gha,scope=viewer
+          cache-to: type=gha,scope=viewer,mode=max
+
+      - name: Scan viewer before push (fail on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/mxdgroup/docmost-viewer:scan-candidate
+          format: table
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          skip-dirs: /usr/local/lib/node_modules,/home/node/.cache/node/corepack,/root/.cache/node/corepack,/usr/local/share/corepack
+
+      - name: Push viewer
+        id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.viewer
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
+          cache-from: type=gha,scope=viewer
+
+      - name: Viewer SBOM (attached as workflow artifact)
+        if: github.event_name != 'pull_request'
+        uses: anchore/sbom-action@v0
+        with:
+          image: ghcr.io/mxdgroup/docmost-viewer@${{ steps.push.outputs.digest }}
+          artifact-name: sbom-viewer-${{ github.sha }}.spdx.json
+
+      - uses: sigstore/cosign-installer@v3
+        if: github.event_name != 'pull_request'
+
+      - name: Sign viewer digest (keyless)
+        if: github.event_name != 'pull_request'
+        run: cosign sign --yes ghcr.io/mxdgroup/docmost-viewer@${{ steps.push.outputs.digest }}
+
+      - name: Record viewer digest in job summary
+        if: github.event_name != 'pull_request'
+        run: |
+          {
+            echo "## Viewer image build record"
+            echo "- pushed digest: \`${{ steps.push.outputs.digest }}\`"
+            docker buildx imagetools inspect ghcr.io/mxdgroup/docmost-viewer@${{ steps.push.outputs.digest }} | sed -n '1,8p' | sed 's/^/    /'
           } >> "$GITHUB_STEP_SUMMARY"

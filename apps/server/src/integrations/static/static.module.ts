@@ -56,6 +56,10 @@ export class StaticModule implements OnModuleInit {
           this.environmentService.isShareGuestCommentsEnabled(),
         MXD_DATA_PLATFORM_ENABLED:
           this.environmentService.isMxdDataPlatformEnabled(),
+        MXD_FILE_VIEWER_ENABLED:
+          this.environmentService.isMxdFileViewerEnabled(),
+        MXD_FILE_VIEWER_ORIGIN:
+          this.environmentService.getMxdFileViewerOrigin() || undefined,
       };
 
       const windowScriptContent = `<script>window.CONFIG=${JSON.stringify(configString)};</script>`;

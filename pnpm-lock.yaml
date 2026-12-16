@@ -933,6 +933,8 @@ importers:
         specifier: ^8.57.1
         version: 8.57.1(eslint@9.39.4(jiti@2.4.2)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
 
+  apps/viewer: {}
+
   packages/base-formula: {}
 
   packages/editor-ext:

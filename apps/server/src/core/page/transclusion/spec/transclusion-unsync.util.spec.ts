@@ -62,10 +62,16 @@ describe('rewriteAttachmentsForUnsync', () => {
       type: 'doc',
       content: types.map((t, i) => ({
         type: t,
-        attrs: {
-          attachmentId: `old-${i}`,
-          src: `/api/files/old-${i}/file`,
-        },
+        attrs:
+          t === 'attachment'
+            ? {
+                attachmentId: `old-${i}`,
+                url: `/api/files/old-${i}/file`,
+              }
+            : {
+                attachmentId: `old-${i}`,
+                src: `/api/files/old-${i}/file`,
+              },
       })),
     };
     const r = rewriteAttachmentsForUnsync(content, fixedIds());
@@ -73,6 +79,8 @@ describe('rewriteAttachmentsForUnsync', () => {
     expect((r.content as any).content.map((n: any) => n.attrs.attachmentId)).toEqual(
       Array.from({ length: types.length }, (_, i) => `new-${i + 1}`),
     );
+    const attNode = (r.content as any).content.find((n: any) => n.type === 'attachment');
+    expect(attNode.attrs.url).toBe(`/api/files/${attNode.attrs.attachmentId}/file`);
   });
 
   it('reuses one new id per old attachmentId across nodes (dedupe)', () => {

@@ -18,6 +18,9 @@ export default defineConfig(({ mode }) => {
     POSTHOG_KEY,
     SHARE_EDIT_ENABLED,
     SHARE_GUEST_COMMENTS_ENABLED,
+    MXD_DATA_PLATFORM_ENABLED,
+    MXD_FILE_VIEWER_ENABLED,
+    MXD_FILE_VIEWER_ORIGIN,
   } = loadEnv(mode, envPath, "");
 
   return {
@@ -35,6 +38,9 @@ export default defineConfig(({ mode }) => {
         POSTHOG_KEY,
         SHARE_EDIT_ENABLED,
         SHARE_GUEST_COMMENTS_ENABLED,
+        MXD_DATA_PLATFORM_ENABLED,
+        MXD_FILE_VIEWER_ENABLED,
+        MXD_FILE_VIEWER_ORIGIN,
       },
       APP_VERSION: JSON.stringify(process.env.npm_package_version),
     },

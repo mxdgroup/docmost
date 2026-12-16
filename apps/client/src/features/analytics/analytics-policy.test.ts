@@ -135,5 +135,14 @@ describe("Docs analytics privacy boundary", () => {
     expect(commenter?.properties).toMatchObject({
       $current_url: "https://docs.mxd.digital/share/abc/p/page-1#sec",
     });
+
+    const viewer = redactEvent(
+      { event: "$pageview", properties: {} },
+      "https://docs.mxd.digital/s/eng/p/doc-1234567890?ticket=t1&launchTicket=t2&grant=g1&viewerToken=v1&mxd_vs=s1&tab=preview",
+      false,
+    );
+    expect(viewer?.properties).toMatchObject({
+      $current_url: "https://docs.mxd.digital/s/eng/p/doc-1234567890?tab=preview",
+    });
   });
 });

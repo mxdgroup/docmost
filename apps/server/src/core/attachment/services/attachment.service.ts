@@ -359,6 +359,10 @@ export class AttachmentService {
       await Promise.all(
         attachments.map(async (attachment) => {
           try {
+            await this.deleteAttachmentRevisionsFromStorage(
+              attachment.id,
+              attachment.filePath,
+            );
             await this.storageService.delete(attachment.filePath);
             await this.attachmentRepo.deleteAttachmentById(attachment.id);
           } catch (err) {
@@ -430,6 +434,10 @@ export class AttachmentService {
       await Promise.all(
         attachments.map(async (attachment) => {
           try {
+            await this.deleteAttachmentRevisionsFromStorage(
+              attachment.id,
+              attachment.filePath,
+            );
             // Delete from storage
             await this.storageService.delete(attachment.filePath);
             // Delete from database
@@ -455,6 +463,26 @@ export class AttachmentService {
         err,
       );
       throw err;
+    }
+  }
+
+  private async deleteAttachmentRevisionsFromStorage(
+    attachmentId: string,
+    currentFilePath: string,
+  ): Promise<void> {
+    try {
+      const revisions = await (this.db as any)
+        .selectFrom('mxdAttachmentRevisions')
+        .select(['filePath'])
+        .where('attachmentId', '=', attachmentId)
+        .execute();
+      for (const rev of revisions || []) {
+        if (rev.filePath && rev.filePath !== currentFilePath) {
+          await this.storageService.delete(rev.filePath).catch(() => undefined);
+        }
+      }
+    } catch {
+      // Table may not exist before fork migration runs.
     }
   }
 

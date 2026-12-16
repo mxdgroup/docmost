@@ -152,23 +152,43 @@ export class DatabaseModule implements OnApplicationBootstrap {
   }
 
   private async verifyMxdSchema(): Promise<void> {
-    if (!this.environmentService.isMxdDataPlatformEnabled()) return;
-    const row = await sql<{
-      present: string | null;
-    }>`select to_regclass('public.mxd_tables')::text as present`.execute(
-      this.db,
-    );
-    const present = row.rows?.[0]?.present;
-    if (!present) {
-      this.logger.error(
-        'MXD_DATA_PLATFORM_ENABLED is on but table mxd_tables is missing — ' +
-          'fork migrations (mxd_migration) have not been applied to this ' +
-          'database. Refusing to start. Run migrations or deploy with ' +
-          'NODE_ENV=production so boot applies them.',
+    if (this.environmentService.isMxdDataPlatformEnabled()) {
+      const row = await sql<{
+        present: string | null;
+      }>`select to_regclass('public.mxd_tables')::text as present`.execute(
+        this.db,
       );
-      process.exit(1);
+      const present = row.rows?.[0]?.present;
+      if (!present) {
+        this.logger.error(
+          'MXD_DATA_PLATFORM_ENABLED is on but table mxd_tables is missing — ' +
+            'fork migrations (mxd_migration) have not been applied to this ' +
+            'database. Refusing to start. Run migrations or deploy with ' +
+            'NODE_ENV=production so boot applies them.',
+        );
+        process.exit(1);
+      }
+      this.logger.log('MXD data-platform schema verified (mxd_tables present)');
     }
-    this.logger.log('MXD data-platform schema verified (mxd_tables present)');
+
+    if (this.environmentService.isMxdFileViewerEnabled()) {
+      const row = await sql<{
+        rev: string | null;
+        grants: string | null;
+      }>`select to_regclass('public.mxd_attachment_revisions')::text as rev, to_regclass('public.mxd_viewer_grants')::text as grants`.execute(
+        this.db,
+      );
+      if (!row.rows?.[0]?.rev || !row.rows?.[0]?.grants) {
+        this.logger.error(
+          'MXD_FILE_VIEWER_ENABLED is on but mxd_attachment_revisions / mxd_viewer_grants are missing — ' +
+            'fork migrations (mxd_migration) have not been applied to this database. Refusing to start.',
+        );
+        process.exit(1);
+      }
+      this.logger.log(
+        'MXD file-viewer schema verified (mxd_attachment_revisions + mxd_viewer_grants present)',
+      );
+    }
   }
 
   async establishConnection() {
