@@ -205,7 +205,7 @@ jobs:
     # Repeatable cross-browser E2E (Chromium, Firefox, WebKit) against built
     # Docmost + isolated @docmost/viewer over local HTTPS (docs.localhost +
     # *.viewer.localhost) using only synthetic fixtures.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:18
@@ -240,7 +240,7 @@ jobs:
       - name: Install Playwright browsers (Chromium, Firefox, WebKit)
         run: |
           mkdir -p /tmp/pw-runner
-          npm --prefix /tmp/pw-runner install --no-save playwright@1.52.0
+          npm --prefix /tmp/pw-runner install --no-save playwright@1.64.0
           /tmp/pw-runner/node_modules/.bin/playwright install --with-deps chromium firefox webkit
       - name: Boot Docmost + Viewer and run cross-browser E2E
         env:
