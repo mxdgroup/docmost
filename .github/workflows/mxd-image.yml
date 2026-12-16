@@ -229,6 +229,8 @@ jobs:
           load: true
           push: false
           tags: ghcr.io/mxdgroup/docmost:scan-candidate
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -259,6 +261,8 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            APT_CACHE_BUST=${{ github.run_id }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
 
