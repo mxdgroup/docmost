@@ -256,7 +256,11 @@ jobs:
           MXD_FILE_VIEWER_ORIGIN: https://viewer.localhost:8443
           MXD_FILE_VIEWER_SUBDOMAIN_ISOLATION: "true"
           MXD_FILE_VIEWER_ALLOW_PUBLIC_ACTIVE: "false"
-          MAIL_DRIVER: log
+          MAIL_DRIVER: smtp
+          SMTP_HOST: 127.0.0.1
+          SMTP_PORT: "587"
+          MAIL_FROM_ADDRESS: ci@mxd.test
+          MAIL_FROM_NAME: CI
           DISABLE_TELEMETRY: "true"
           PLAYWRIGHT_MODULE: /tmp/pw-runner/node_modules/playwright
           DOCMOST_INTERNAL_URL: http://127.0.0.1:3000
