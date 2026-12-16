@@ -65,6 +65,20 @@ export function isMxdDataPlatformEnabled(): boolean {
   return castToBoolean(getConfigValue("MXD_DATA_PLATFORM_ENABLED"));
 }
 
+export function isMxdFileViewerEnabled(): boolean {
+  if (import.meta.env.DEV) {
+    return castToBoolean(process.env.MXD_FILE_VIEWER_ENABLED);
+  }
+  return castToBoolean(getConfigValue("MXD_FILE_VIEWER_ENABLED"));
+}
+
+export function getMxdFileViewerOrigin(): string {
+  if (import.meta.env.DEV) {
+    return process.env.MXD_FILE_VIEWER_ORIGIN || "";
+  }
+  return getConfigValue("MXD_FILE_VIEWER_ORIGIN", "");
+}
+
 export function getAvatarUrl(
   avatarUrl: string,
   type: AvatarIconType = AvatarIconType.AVATAR,

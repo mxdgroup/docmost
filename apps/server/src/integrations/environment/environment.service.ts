@@ -241,6 +241,69 @@ export class EnvironmentService {
     return value === 'true';
   }
 
+  // MXD multi-format file viewer flags (default off; ships dark).
+  isMxdFileViewerEnabled(): boolean {
+    const value = this.configService
+      .get<string>('MXD_FILE_VIEWER_ENABLED', 'false')
+      .toLowerCase();
+    return value === 'true';
+  }
+
+  getMxdFileViewerOrigin(): string {
+    const raw = (
+      this.configService.get<string>('MXD_FILE_VIEWER_ORIGIN', '') || ''
+    ).trim();
+    if (!raw) return '';
+    try {
+      return new URL(raw).origin;
+    } catch {
+      return '';
+    }
+  }
+
+  isMxdFileViewerSubdomainIsolationEnabled(): boolean {
+    const value = this.configService
+      .get<string>('MXD_FILE_VIEWER_SUBDOMAIN_ISOLATION', 'true')
+      .toLowerCase();
+    return value !== 'false';
+  }
+
+  getMxdFileViewerInternalSecret(): string {
+    return (
+      this.configService.get<string>('MXD_FILE_VIEWER_INTERNAL_SECRET', '') ||
+      ''
+    ).trim();
+  }
+
+  getMxdFileViewerPilotSpaceIds(): string[] {
+    const raw = this.configService.get<string>(
+      'MXD_FILE_VIEWER_PILOT_SPACE_IDS',
+      '',
+    );
+    return raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  getMxdFileViewerPilotUserEmails(): string[] {
+    const raw = this.configService.get<string>(
+      'MXD_FILE_VIEWER_PILOT_USER_EMAILS',
+      '',
+    );
+    return raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  isMxdFileViewerPublicSharesActiveEnabled(): boolean {
+    const value = this.configService
+      .get<string>('MXD_FILE_VIEWER_PUBLIC_SHARES_ACTIVE_ENABLED', 'false')
+      .toLowerCase();
+    return value === 'true';
+  }
+
   getStripePublishableKey(): string {
     return this.configService.get<string>('STRIPE_PUBLISHABLE_KEY');
   }

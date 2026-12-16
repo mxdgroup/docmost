@@ -141,6 +141,11 @@ const SENSITIVE_QUERY_PARAMS = new Set([
   "ph_distinct_id",
   "ph_exp",
   "ph_sig",
+  "ticket",
+  "launchticket",
+  "grant",
+  "viewertoken",
+  "mxd_vs",
 ]);
 
 function redactSensitiveQueryParams(url: URL): string {

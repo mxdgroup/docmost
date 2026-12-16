@@ -236,7 +236,11 @@ export class AttachmentController {
     }
 
     const attachment = await this.attachmentRepo.findById(fileId);
-    if (!attachment || attachment.workspaceId !== workspace.id) {
+    if (
+      !attachment ||
+      attachment.deletedAt ||
+      attachment.workspaceId !== workspace.id
+    ) {
       throw new NotFoundException();
     }
 
@@ -253,7 +257,7 @@ export class AttachmentController {
       }
 
       const page = await this.pageRepo.findById(attachment.pageId);
-      if (!page) {
+      if (!page || page.deletedAt) {
         throw new NotFoundException();
       }
 
@@ -463,6 +467,7 @@ export class AttachmentController {
     const attachment = await this.attachmentRepo.findById(dto.attachmentId);
     if (
       !attachment ||
+      attachment.deletedAt ||
       !attachment.pageId ||
       attachment.workspaceId !== workspace.id ||
       attachment.type !== AttachmentType.File
@@ -471,7 +476,7 @@ export class AttachmentController {
     }
 
     const page = await this.pageRepo.findById(attachment.pageId);
-    if (!page) {
+    if (!page || page.deletedAt) {
       throw new NotFoundException('File not found');
     }
 
@@ -545,6 +550,8 @@ export class AttachmentController {
     const rangeHeader = req.headers.range;
 
     res.header('Accept-Ranges', 'bytes');
+    res.header('X-Content-Type-Options', 'nosniff');
+    res.header('Referrer-Policy', 'no-referrer');
     res.header(
       'Content-Security-Policy',
       "base-uri 'none'; object-src 'self'; default-src 'self';",

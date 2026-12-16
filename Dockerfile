@@ -15,7 +15,8 @@ RUN pnpm build
 FROM base AS installer
 
 # MXD: `apt-get upgrade` pulls Debian security fixes newer than the node base
-# image (e.g. libpcre2 deb12u1) so the pre-push Trivy gate isn't blocked on them.
+# image (e.g. libpcre2 deb12u1, shadow-utils CVE-2026-150246) so the pre-push
+# Trivy gate isn't blocked on stale cached OS layers.
 ARG APT_CACHE_BUST=1
 RUN apt-get update \
   && apt-get upgrade -y --no-install-recommends \

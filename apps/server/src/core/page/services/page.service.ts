@@ -588,9 +588,9 @@ export class PageService {
                       newAttachmentId,
                     );
                   }
-                  if (node.attrs.src) {
+                  if (node.attrs.url) {
                     //@ts-ignore
-                    node.attrs.src = node.attrs.src.replace(
+                    node.attrs.url = node.attrs.url.replace(
                       attachmentId,
                       newAttachmentId,
                     );

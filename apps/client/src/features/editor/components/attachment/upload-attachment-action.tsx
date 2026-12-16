@@ -9,10 +9,13 @@ export const uploadAttachmentAction = handleAttachmentUpload({
   onUpload: async (file: File, pageId: string): Promise<any> => {
     try {
       return await uploadFile(file, pageId);
-    } catch (err) {
+    } catch (err: any) {
       notifications.show({
         color: "red",
-        message: err?.response.data.message,
+        message:
+          err?.response?.data?.message ||
+          err?.message ||
+          "Upload failed or was interrupted. Please try again.",
       });
       throw err;
     }

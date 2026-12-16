@@ -24,6 +24,7 @@ import { WatcherModule } from './watcher/watcher.module';
 import { FavoriteModule } from './favorite/favorite.module';
 import { SessionModule } from './session/session.module';
 import { MxdDataModule } from './mxd-data/mxd-data.module';
+import { MxdFileViewerModule } from './mxd-file-viewer/mxd-file-viewer.module';
 import { AnalyticsModule } from './analytics/analytics.module';
 import { ClsMiddleware } from 'nestjs-cls';
 
@@ -48,6 +49,7 @@ import { ClsMiddleware } from 'nestjs-cls';
     WatcherModule,
     SessionModule,
     MxdDataModule,
+    MxdFileViewerModule,
   ],
 })
 export class CoreModule implements NestModule {
@@ -57,6 +59,9 @@ export class CoreModule implements NestModule {
       { path: 'health', method: RequestMethod.GET },
       { path: 'health/live', method: RequestMethod.GET },
       { path: 'billing/stripe/webhook', method: RequestMethod.POST },
+      { path: 'internal/file-viewer/redeem', method: RequestMethod.POST },
+      { path: 'internal/file-viewer/asset', method: RequestMethod.GET },
+      { path: 'internal/file-viewer/tls-ask', method: RequestMethod.GET },
     ];
 
     consumer

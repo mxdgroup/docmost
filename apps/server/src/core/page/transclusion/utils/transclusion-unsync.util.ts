@@ -44,6 +44,9 @@ export function rewriteAttachmentsForUnsync(
         if (typeof node.attrs.src === 'string' && node.attrs.src.includes(oldId)) {
           node.attrs.src = node.attrs.src.split(oldId).join(newId);
         }
+        if (typeof node.attrs.url === 'string' && node.attrs.url.includes(oldId)) {
+          node.attrs.url = node.attrs.url.split(oldId).join(newId);
+        }
       }
     }
 

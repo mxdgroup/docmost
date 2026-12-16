@@ -392,7 +392,7 @@ export function sanitizeUrl(url: string | undefined): string {
 }
 
 const INTERNAL_FILE_PATH_RE =
-  /^\/(?:api\/)?files\/(?:shared\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[^/?#\\]+(?:\?[A-Za-z0-9_=&%.+-]*)?$/i;
+  /^\/(?:api\/)?files\/(?:(?:shared|public)\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[^/?#\\]+(?:\?[A-Za-z0-9_=&%.+-]*)?$/i;
 
 export function isInternalFileUrl(url: string | undefined): boolean {
   if (!url) return false;
