@@ -129,13 +129,81 @@ export function getViewerKindLabel(kind: ViewerKind): string {
   }
 }
 
+const METADATA_CACHE_TTL_MS = 30_000;
+const metadataCache = new Map<
+  string,
+  { data: ViewerMetadata; expiresAt: number }
+>();
+const metadataInFlight = new Map<string, Promise<ViewerMetadata>>();
+const preconnectedOrigins = new Set<string>();
+
+export function ensureViewerOriginPreconnect(origin?: string): void {
+  if (!origin || typeof document === "undefined") return;
+  const trimmed = origin.trim();
+  if (!trimmed || preconnectedOrigins.has(trimmed)) return;
+  try {
+    const parsed = new URL(trimmed);
+    const key = parsed.origin;
+    if (preconnectedOrigins.has(key)) return;
+    preconnectedOrigins.add(key);
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = key;
+    document.head.appendChild(link);
+  } catch {
+    // Ignore malformed origin strings
+  }
+}
+
+export function invalidateFileViewerMetadataCache(attachmentId?: string): void {
+  if (!attachmentId) {
+    metadataCache.clear();
+    metadataInFlight.clear();
+    return;
+  }
+  const prefix = `${attachmentId}:`;
+  for (const key of metadataCache.keys()) {
+    if (key === attachmentId || key.startsWith(prefix)) {
+      metadataCache.delete(key);
+    }
+  }
+  for (const key of metadataInFlight.keys()) {
+    if (key === attachmentId || key.startsWith(prefix)) {
+      metadataInFlight.delete(key);
+    }
+  }
+}
+
 export async function getFileViewerMetadata(
   attachmentId: string,
+  cacheVariant = "",
 ): Promise<ViewerMetadata> {
-  const res = await api.post<ViewerMetadata>("/mxd/file-viewer/metadata", {
-    attachmentId,
-  });
-  return res.data;
+  const key = cacheVariant ? `${attachmentId}:${cacheVariant}` : attachmentId;
+  const cached = metadataCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const pending = metadataInFlight.get(key);
+  if (pending) return pending;
+
+  const request = api
+    .post<ViewerMetadata>("/mxd/file-viewer/metadata", {
+      attachmentId,
+    })
+    .then((res) => {
+      metadataCache.set(key, {
+        data: res.data,
+        expiresAt: Date.now() + METADATA_CACHE_TTL_MS,
+      });
+      return res.data;
+    })
+    .finally(() => {
+      metadataInFlight.delete(key);
+    });
+
+  metadataInFlight.set(key, request);
+  return request;
 }
 
 export async function getFilePassivePreview(
@@ -177,6 +245,7 @@ export async function replaceFileAttachment(
       },
     },
   );
+  invalidateFileViewerMetadataCache(attachmentId);
   return res.data;
 }
 
@@ -210,6 +279,7 @@ export function submitLaunchTicketPost(
   try {
     form.submit();
   } finally {
-    form.remove();
+    // Defer removal by one macrotask so WebKit/Firefox finish dispatching the POST
+    window.setTimeout(() => form.remove(), 0);
   }
 }
