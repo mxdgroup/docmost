@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Badge,
@@ -47,6 +47,8 @@ function sanitizeMarkdownToHtml(markdown: string): string {
   return clean;
 }
 
+const TABLE_PAGE_SIZE = 100;
+
 export function PassiveFileViewer({
   attachmentId,
   viewerKind,
@@ -59,6 +61,8 @@ export function PassiveFileViewer({
   const [error, setError] = useState<string | null>(null);
   const [wrapLines, setWrapLines] = useState(true);
   const [tableQuery, setTableQuery] = useState("");
+  const deferredTableQuery = useDeferredValue(tableQuery);
+  const [tablePage, setTablePage] = useState(1);
   const [copied, setCopied] = useState(false);
 
   const isNative =
@@ -100,12 +104,26 @@ export function PassiveFileViewer({
 
   const filteredRows = useMemo(() => {
     if (!data?.table) return [];
-    const q = tableQuery.trim().toLowerCase();
+    const q = deferredTableQuery.trim().toLowerCase();
     if (!q) return data.table.rows;
     return data.table.rows.filter((row) =>
       row.some((cell) => cell.toLowerCase().includes(q)),
     );
-  }, [data, tableQuery]);
+  }, [data, deferredTableQuery]);
+
+  const totalTablePages = Math.max(
+    1,
+    Math.ceil(filteredRows.length / TABLE_PAGE_SIZE),
+  );
+  const safeTablePage = Math.min(tablePage, totalTablePages);
+  const pagedRows = useMemo(() => {
+    const start = (safeTablePage - 1) * TABLE_PAGE_SIZE;
+    return filteredRows.slice(start, start + TABLE_PAGE_SIZE);
+  }, [filteredRows, safeTablePage]);
+
+  useEffect(() => {
+    setTablePage(1);
+  }, [deferredTableQuery, data]);
 
   const handleCopy = (text: string) => {
     if (!navigator.clipboard) return;
@@ -374,37 +392,71 @@ export function PassiveFileViewer({
               This {data.viewerKind.toUpperCase()} file is empty.
             </Text>
           ) : (
-            <ScrollArea h={Math.min(460, Math.max(160, (filteredRows.length + 2) * 34))} type="auto">
-              <Table
-                striped
-                highlightOnHover
-                withTableBorder
-                withColumnBorders
-                stickyHeader
-                data-testid="delimited-preview-table"
-              >
-                <Table.Thead>
-                  <Table.Tr>
-                    {data.table.headers.map((header, i) => (
-                      <Table.Th key={i} style={{ whiteSpace: "nowrap" }}>
-                        {header}
-                      </Table.Th>
-                    ))}
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {filteredRows.map((row, rIdx) => (
-                    <Table.Tr key={rIdx}>
-                      {row.map((cell, cIdx) => (
-                        <Table.Td key={cIdx} style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
-                          {cell}
-                        </Table.Td>
+            <>
+              <ScrollArea h={Math.min(460, Math.max(160, (pagedRows.length + 2) * 34))} type="auto">
+                <Table
+                  striped
+                  highlightOnHover
+                  withTableBorder
+                  withColumnBorders
+                  stickyHeader
+                  data-testid="delimited-preview-table"
+                >
+                  <Table.Thead>
+                    <Table.Tr>
+                      {data.table.headers.map((header, i) => (
+                        <Table.Th key={i} style={{ whiteSpace: "nowrap" }}>
+                          {header}
+                        </Table.Th>
                       ))}
                     </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </ScrollArea>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {pagedRows.map((row, rIdx) => (
+                      <Table.Tr key={rIdx}>
+                        {row.map((cell, cIdx) => (
+                          <Table.Td key={cIdx} style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
+                            {cell}
+                          </Table.Td>
+                        ))}
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </ScrollArea>
+              {totalTablePages > 1 && (
+                <Group justify="space-between" pt={4} data-testid="delimited-table-pagination">
+                  <Text size="xs" c="dimmed">
+                    Showing rows {(safeTablePage - 1) * TABLE_PAGE_SIZE + 1}–
+                    {Math.min(safeTablePage * TABLE_PAGE_SIZE, filteredRows.length)} of{" "}
+                    {filteredRows.length}
+                  </Text>
+                  <Group gap="xs">
+                    <Button
+                      size="compact-xs"
+                      variant="default"
+                      disabled={safeTablePage <= 1}
+                      onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                    >
+                      Previous
+                    </Button>
+                    <Text size="xs">
+                      Page {safeTablePage} / {totalTablePages}
+                    </Text>
+                    <Button
+                      size="compact-xs"
+                      variant="default"
+                      disabled={safeTablePage >= totalTablePages}
+                      onClick={() =>
+                        setTablePage((p) => Math.min(totalTablePages, p + 1))
+                      }
+                    >
+                      Next
+                    </Button>
+                  </Group>
+                </Group>
+              )}
+            </>
           )}
         </Stack>
       )}

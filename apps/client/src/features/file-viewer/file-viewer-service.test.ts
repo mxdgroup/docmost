@@ -1,10 +1,18 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import api from "@/lib/api-client";
 import {
+  getFileViewerMetadata,
   getViewerKindLabel,
   inferViewerKindFromName,
+  invalidateFileViewerMetadataCache,
 } from "./file-viewer-service";
 
 describe("file-viewer-service helpers", () => {
+  beforeEach(() => {
+    invalidateFileViewerMetadataCache();
+    vi.restoreAllMocks();
+  });
+
   it("classifies interactive, passive, native and download-only file extensions", () => {
     expect(inferViewerKindFromName("playbook.html")).toBe("html");
     expect(inferViewerKindFromName("demo.HTM")).toBe("html");
@@ -39,5 +47,30 @@ describe("file-viewer-service helpers", () => {
     expect(getViewerKindLabel("audio")).toBe("Audio");
     expect(getViewerKindLabel("video")).toBe("Video");
     expect(getViewerKindLabel("download_only")).toBe("Download only");
+  });
+
+  it("deduplicates concurrent metadata requests and invalidates on replace", async () => {
+    const postSpy = vi.spyOn(api, "post").mockResolvedValue({
+      data: {
+        attachmentId: "att-1",
+        viewerKind: "html",
+        revisionNumber: 1,
+      },
+    } as any);
+
+    const [a, b] = await Promise.all([
+      getFileViewerMetadata("att-1", "v1"),
+      getFileViewerMetadata("att-1", "v1"),
+    ]);
+    const c = await getFileViewerMetadata("att-1", "v1");
+
+    expect(a.attachmentId).toBe("att-1");
+    expect(b.attachmentId).toBe("att-1");
+    expect(c.attachmentId).toBe("att-1");
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    invalidateFileViewerMetadataCache("att-1");
+    await getFileViewerMetadata("att-1", "v1");
+    expect(postSpy).toHaveBeenCalledTimes(2);
   });
 });

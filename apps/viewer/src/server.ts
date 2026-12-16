@@ -10,6 +10,7 @@ export interface ViewerServerConfig {
 
 const SESSION_COOKIE_NAME = 'mxd_vs';
 const MAX_LAUNCH_BODY_BYTES = 8 * 1024;
+const UPSTREAM_TIMEOUT_MS = 15_000;
 
 function escapeHtml(input: string): string {
   return input
@@ -116,6 +117,7 @@ function buildRenderedDocumentCsp(frameAncestors: string): string {
     "font-src 'self' data:",
     "media-src 'self' blob:",
     "connect-src 'self' blob: data:",
+    "worker-src 'self' blob:",
     `frame-ancestors ${frameAncestors}`,
     "base-uri 'self'",
     "form-action 'self'",
@@ -156,7 +158,7 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
     ? `'self' ${config.docmostAppOrigin}`
     : "'none'";
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     const rawUrl = req.url || '/';
     let parsedUrl: URL;
@@ -201,6 +203,7 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
           {
             method: 'GET',
             headers: { 'x-mxd-viewer-secret': config.internalSecret },
+            signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
           },
         );
         res.writeHead(upstream.ok ? 200 : 403, baseSecurityHeaders("'none'"));
@@ -281,6 +284,7 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
             'x-mxd-viewer-secret': config.internalSecret,
           },
           body: JSON.stringify({ ticket, host }),
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
         });
 
         if (!upstream.ok) {
@@ -341,7 +345,7 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
     }
 
     // 4. Authorised document and package-local asset delivery
-    if (pathname.startsWith('/doc/')) {
+    if (pathname === '/doc' || pathname.startsWith('/doc/')) {
       if (method !== 'GET' && method !== 'HEAD') {
         res.writeHead(405, baseSecurityHeaders(frameAncestors, { Allow: 'GET, HEAD' }));
         res.end();
@@ -368,18 +372,26 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
         return;
       }
 
-      const rawRelPath = pathname.slice('/doc/'.length);
+      const rawRelPath =
+        pathname.length > '/doc/'.length ? pathname.slice('/doc/'.length) : '';
       let decodedRelPath: string;
       try {
         decodedRelPath = rawRelPath
-          .split('/')
-          .map((seg) => decodeURIComponent(seg))
-          .join('/');
+          ? rawRelPath
+              .split('/')
+              .map((seg) => decodeURIComponent(seg))
+              .join('/')
+          : '';
       } catch {
         res.writeHead(400, baseSecurityHeaders(frameAncestors, { 'Content-Type': 'text/plain; charset=utf-8' }));
         res.end('Bad Path');
         return;
       }
+
+      const rawAcceptEnc = req.headers['accept-encoding'];
+      const clientAcceptEncoding = Array.isArray(rawAcceptEnc)
+        ? rawAcceptEnc.join(', ')
+        : rawAcceptEnc || '';
 
       try {
         const upstream = await fetch(
@@ -390,7 +402,11 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
               'x-mxd-viewer-secret': config.internalSecret,
               'x-mxd-viewer-session': sessionToken,
               'x-mxd-viewer-host': host,
+              ...(clientAcceptEncoding
+                ? { 'x-mxd-accept-encoding': clientAcceptEncoding }
+                : {}),
             },
+            signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
           },
         );
 
@@ -418,6 +434,9 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
 
         const contentType =
           upstream.headers.get('content-type') || 'application/octet-stream';
+        const precompressedEncoding = upstream.headers.get(
+          'x-mxd-content-encoding',
+        );
         const isEntry = upstream.headers.get('x-mxd-viewer-entry') === '1';
         const isHtml = contentType.toLowerCase().startsWith('text/html');
         const isSvg = contentType.toLowerCase().startsWith('image/svg+xml');
@@ -433,6 +452,13 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
           'X-Robots-Tag': 'noindex, nofollow',
           'Cross-Origin-Resource-Policy': 'same-origin',
         };
+        if (
+          precompressedEncoding === 'br' ||
+          precompressedEncoding === 'gzip'
+        ) {
+          headers['Content-Encoding'] = precompressedEncoding;
+          headers['Vary'] = 'Accept-Encoding';
+        }
 
         if (isHtml || isEntry) {
           headers['Content-Security-Policy'] =
@@ -468,4 +494,9 @@ export function createViewerServer(config: ViewerServerConfig): http.Server {
     );
     res.end('Not Found');
   });
+
+  // Match/exceed reverse-proxy idle keep-alive timeouts to avoid spurious 502s
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  return server;
 }

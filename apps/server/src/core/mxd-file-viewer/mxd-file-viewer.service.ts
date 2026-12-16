@@ -12,6 +12,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import * as path from 'path';
 import { v7 as uuid7 } from 'uuid';
 import { InjectKysely } from 'nestjs-kysely';
+import { sql } from 'kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { executeTx } from '@docmost/db/utils';
 import { Attachment, Page, User, Workspace } from '@docmost/db/types/entity.types';
@@ -30,7 +31,8 @@ import {
 import { MultipartFile } from '@fastify/multipart';
 import {
   classifyAttachmentBytes,
-  extractWebBundleFile,
+  classifyAttachmentMeta,
+  extractAllWebBundleFiles,
   isActiveKind,
   isNativeKind,
   isPassiveKind,
@@ -47,6 +49,12 @@ import {
   ViewerMetadataResponse,
   WebBundleManifestSummary,
 } from './mxd-file-viewer.types';
+import {
+  CachedRevisionEntry,
+  MxdViewerByteCache,
+  PrecompressedPayload,
+  SupportedEncoding,
+} from './mxd-viewer-byte-cache';
 
 function sha256Hex(input: string | Buffer): string {
   return createHash('sha256').update(input).digest('hex');
@@ -63,6 +71,10 @@ function normalizeHost(host: string): string {
 @Injectable()
 export class MxdFileViewerService {
   private readonly logger = new Logger(MxdFileViewerService.name);
+  private readonly byteCache = new MxdViewerByteCache();
+  private lastGrantPruneAt = 0;
+  private static readonly GRANT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
+  private static readonly GRANT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
   constructor(
     @InjectKysely() private readonly db: KyselyDB,
@@ -186,10 +198,102 @@ export class MxdFileViewerService {
     };
   }
 
+  private async computeStreamSha256(
+    filePath: string,
+  ): Promise<{ sha256: string; byteLength: number }> {
+    if (typeof this.storageService.readStream === 'function') {
+      const stream = await this.storageService.readStream(filePath);
+      const hash = createHash('sha256');
+      let byteLength = 0;
+      for await (const chunk of stream) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        byteLength += buf.length;
+        hash.update(buf);
+      }
+      return { sha256: hash.digest('hex'), byteLength };
+    }
+    const buf = await this.storageService.read(filePath);
+    return { sha256: sha256Hex(buf), byteLength: buf.length };
+  }
+
+  /**
+   * Pre-load immutable active revision bytes (and unpacked web-bundle entries)
+   * into the bounded in-memory LRU cache so the follow-up /doc/ request serves
+   * immediately from RAM. Single-flight deduplicated by revisionId:sha256.
+   */
+  private async loadRevisionIntoCache(
+    revision: AttachmentRevisionRecord,
+  ): Promise<CachedRevisionEntry> {
+    const cacheKey = MxdViewerByteCache.keyFor(revision.id, revision.sha256);
+    return this.byteCache.getOrLoad(cacheKey, async () => {
+      if (revision.viewerKind === 'html') {
+        const buffer = await this.storageService.read(revision.filePath);
+        const entry: CachedRevisionEntry = {
+          kind: 'html',
+          payload: { raw: buffer, mimeType: 'text/html; charset=utf-8' },
+          bytes: buffer.length,
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        };
+        // Pre-warm brotli during background warm so the very first /doc/ request has 0 ms compression CPU
+        this.byteCache.encodePayload(entry, entry.payload, 'br');
+        return entry;
+      }
+      if (revision.viewerKind === 'web_bundle' && revision.manifestJson) {
+        const archiveBuffer = await this.storageService.read(revision.filePath);
+        const rawFiles = await extractAllWebBundleFiles(
+          archiveBuffer,
+          revision.manifestJson as WebBundleManifestSummary,
+        );
+        const files = new Map<string, PrecompressedPayload>();
+        let bytes = 0;
+        for (const [relPath, item] of rawFiles.entries()) {
+          files.set(relPath, { raw: item.buffer, mimeType: item.mimeType });
+          bytes += item.buffer.length;
+        }
+        return {
+          kind: 'web_bundle',
+          files,
+          bytes,
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        };
+      }
+      throw new BadRequestException('Unsupported active viewer kind');
+    });
+  }
+
+  private warmRevisionCache(revision: AttachmentRevisionRecord): void {
+    if (!isActiveKind(revision.viewerKind) || revision.validationError) return;
+    void this.loadRevisionIntoCache(revision).catch((err) => {
+      this.logger.debug(
+        `Pre-warm cache skipped for revision ${revision.id}: ${err?.message || err}`,
+      );
+    });
+  }
+
+  private maybePruneExpiredGrants(): void {
+    const nowMs = Date.now();
+    if (nowMs - this.lastGrantPruneAt < MxdFileViewerService.GRANT_PRUNE_INTERVAL_MS) {
+      return;
+    }
+    this.lastGrantPruneAt = nowMs;
+    const cutoff = new Date(nowMs - MxdFileViewerService.GRANT_RETENTION_MS);
+    void (this.db as any)
+      .deleteFrom('mxdViewerGrants')
+      .where((eb: any) =>
+        eb.or([
+          eb('sessionExpiresAt', '<', cutoff),
+          eb('revokedAt', '<', cutoff),
+        ]),
+      )
+      .execute()
+      .catch(() => undefined);
+  }
+
   /**
    * Ensure an immutable revision record exists for an attachment.
    * Pre-existing or duplicated attachments are lazily recorded as revision 1
    * without touching or rewriting their original bytes.
+   * Uses streaming SHA-256 for large non-active files to keep Node heap usage O(1).
    */
   async ensureCurrentRevision(
     attachment: Attachment,
@@ -204,13 +308,37 @@ export class MxdFileViewerService {
       return existing;
     }
 
-    const buffer = await this.storageService.read(attachment.filePath);
-    const hash = sha256Hex(buffer);
-    const classification = await classifyAttachmentBytes(
+    const declaredSize = Number(attachment.fileSize) || 0;
+    const fastClassification = classifyAttachmentMeta(
       attachment.fileName,
       attachment.fileExt,
-      buffer,
+      declaredSize,
     );
+
+    let hash: string;
+    let actualSize: number;
+    let classification = fastClassification;
+    let preloadedBuffer: Buffer | null = null;
+
+    if (
+      !classification ||
+      classification.viewerKind === 'html'
+    ) {
+      // Read once for .zip inspection or .html (also primes byteCache immediately)
+      preloadedBuffer = await this.storageService.read(attachment.filePath);
+      hash = sha256Hex(preloadedBuffer);
+      actualSize = preloadedBuffer.length;
+      classification = await classifyAttachmentBytes(
+        attachment.fileName,
+        attachment.fileExt,
+        preloadedBuffer,
+      );
+    } else {
+      // Non-active / oversized ZIP: stream-hash with O(1) memory, never buffer 100 MB in RAM
+      const streamed = await this.computeStreamSha256(attachment.filePath);
+      hash = streamed.sha256;
+      actualSize = streamed.byteLength;
+    }
 
     const nextRevNumber = existing ? existing.revisionNumber + 1 : 1;
     const revId = uuid7();
@@ -225,7 +353,7 @@ export class MxdFileViewerService {
           revisionNumber: nextRevNumber,
           filePath: attachment.filePath,
           fileName: attachment.fileName,
-          fileSize: buffer.length,
+          fileSize: actualSize,
           fileExt: attachment.fileExt,
           mimeType: attachment.mimeType || 'application/octet-stream',
           sha256: hash,
@@ -239,7 +367,21 @@ export class MxdFileViewerService {
         .returningAll()
         .executeTakeFirstOrThrow();
 
-      return this.mapRevisionRow(inserted);
+      const record = this.mapRevisionRow(inserted);
+
+      // Immediately seed immutable byte cache from the already-read buffer
+      if (preloadedBuffer && !record.validationError) {
+        const cacheKey = MxdViewerByteCache.keyFor(record.id, record.sha256);
+        if (record.viewerKind === 'html') {
+          this.byteCache.setHtml(cacheKey, preloadedBuffer);
+        } else if (record.viewerKind === 'web_bundle' && record.manifestJson) {
+          void extractAllWebBundleFiles(preloadedBuffer, record.manifestJson)
+            .then((files) => this.byteCache.setBundle(cacheKey, files))
+            .catch(() => undefined);
+        }
+      }
+
+      return record;
     } catch (err: any) {
       // Handle concurrent first-time lazy creation cleanly
       if (err?.code === '23505') {
@@ -260,20 +402,54 @@ export class MxdFileViewerService {
 
     const viewerEnabled = this.environmentService.isMxdFileViewerEnabled();
     const pilotAllowed = this.isPilotAllowed(user, page);
-    const revision = await this.ensureCurrentRevision(attachment);
+
+    const existing = await this.getLatestRevision(attachment.id);
+    const matchesCurrent =
+      existing &&
+      existing.filePath === attachment.filePath &&
+      existing.fileName === attachment.fileName &&
+      existing.fileSize === Number(attachment.fileSize);
+
+    let revision: AttachmentRevisionRecord | null = matchesCurrent
+      ? existing
+      : null;
+
+    let viewerKind = revision?.viewerKind;
+    let validationError = revision?.validationError ?? null;
+    let manifestJson = revision?.manifestJson ?? null;
+
+    if (!revision) {
+      // Avoid downloading arbitrary files (e.g. 50 MB PDFs/videos) on page load.
+      // Only inspect .zip archives within the bundle size cap on metadata fetch.
+      const fast = classifyAttachmentMeta(
+        attachment.fileName,
+        attachment.fileExt,
+        Number(attachment.fileSize) || 0,
+      );
+      if (fast === null) {
+        revision = await this.ensureCurrentRevision(attachment);
+        viewerKind = revision.viewerKind;
+        validationError = revision.validationError;
+        manifestJson = revision.manifestJson;
+      } else {
+        viewerKind = fast.viewerKind;
+        validationError = fast.validationError;
+        manifestJson = fast.manifest;
+      }
+    }
 
     const activeAllowed =
       viewerEnabled &&
       pilotAllowed &&
-      isActiveKind(revision.viewerKind) &&
-      !revision.validationError &&
+      isActiveKind(viewerKind!) &&
+      !validationError &&
       Boolean(this.environmentService.getMxdFileViewerOrigin()) &&
       this.environmentService.getMxdFileViewerInternalSecret().length >= 16;
 
     const passiveAllowed =
-      viewerEnabled && pilotAllowed && isPassiveKind(revision.viewerKind);
+      viewerEnabled && pilotAllowed && isPassiveKind(viewerKind!);
 
-    const nativeAllowed = isNativeKind(revision.viewerKind);
+    const nativeAllowed = isNativeKind(viewerKind!);
 
     return {
       attachmentId: attachment.id,
@@ -282,10 +458,10 @@ export class MxdFileViewerService {
       fileSize: Number(attachment.fileSize),
       fileExt: attachment.fileExt,
       mimeType: attachment.mimeType || 'application/octet-stream',
-      revisionId: revision.id,
-      revisionNumber: revision.revisionNumber,
-      sha256: revision.sha256,
-      viewerKind: revision.viewerKind,
+      revisionId: revision?.id ?? '',
+      revisionNumber: revision?.revisionNumber ?? 1,
+      sha256: revision?.sha256 ?? '',
+      viewerKind: viewerKind!,
       viewerEnabled,
       pilotAllowed,
       canPreviewPassive: passiveAllowed,
@@ -293,12 +469,12 @@ export class MxdFileViewerService {
       canPreviewNative: nativeAllowed,
       canDownload: true,
       canReplace: canEdit,
-      validationError: revision.validationError,
-      manifestSummary: revision.manifestJson
+      validationError,
+      manifestSummary: manifestJson
         ? {
-            entry: revision.manifestJson.entry,
-            fileCount: revision.manifestJson.fileCount,
-            totalUnpackedBytes: revision.manifestJson.totalUnpackedBytes,
+            entry: manifestJson.entry,
+            fileCount: manifestJson.fileCount,
+            totalUnpackedBytes: manifestJson.totalUnpackedBytes,
           }
         : null,
       downloadUrl: `/api/files/${attachment.id}/${encodeURIComponent(attachment.fileName)}`,
@@ -568,6 +744,20 @@ export class MxdFileViewerService {
           .where('revokedAt', 'is', null)
           .execute();
       });
+      // Seed cache for the newly uploaded active revision
+      if (!classification.validationError) {
+        const cacheKey = MxdViewerByteCache.keyFor(revId, hash);
+        if (classification.viewerKind === 'html') {
+          this.byteCache.setHtml(cacheKey, prepared.buffer);
+        } else if (
+          classification.viewerKind === 'web_bundle' &&
+          classification.manifest
+        ) {
+          void extractAllWebBundleFiles(prepared.buffer, classification.manifest)
+            .then((files) => this.byteCache.setBundle(cacheKey, files))
+            .catch(() => undefined);
+        }
+      }
     } catch (err) {
       // Clean up unreferenced staged object on DB failure; old revision remains intact
       await this.storageService.delete(immutablePath).catch(() => undefined);
@@ -645,6 +835,10 @@ export class MxdFileViewerService {
       })
       .execute();
 
+    // Warm immutable revision bytes asynchronously while the browser performs POST /launch -> 303 -> GET /doc/
+    this.warmRevisionCache(revision);
+    this.maybePruneExpiredGrants();
+
     return {
       launchUrl: `${slotOrigin}/launch`,
       launchTicket,
@@ -721,6 +915,7 @@ export class MxdFileViewerService {
 
     try {
       const { revision } = await this.verifyGrantLive(grant);
+      this.warmRevisionCache(revision);
       const entryPath =
         revision.viewerKind === 'web_bundle' && revision.manifestJson
           ? revision.manifestJson.entry
@@ -754,6 +949,189 @@ export class MxdFileViewerService {
   }
 
   /**
+   * Single-query fast path for live session asset verification.
+   * Collapses 7 separate Postgres point lookups (grant, user_session, user,
+   * attachment, page, latest revision, uncached space membership) into ONE
+   * indexed SQL round-trip while keeping 100% live uncached revocation.
+   */
+  private async loadAndVerifySessionSingleQuery(
+    sessionHash: string,
+    normalizedHost: string,
+  ): Promise<{
+    revision: AttachmentRevisionRecord;
+    page: Page;
+    user: User;
+  } | null> {
+    if (typeof (this.db as any)?.executeQuery !== 'function') {
+      return null;
+    }
+
+    const result = await sql<any>`
+      SELECT
+        g.id AS "grantId",
+        g.user_id AS "grantUserId",
+        g.user_session_id AS "grantUserSessionId",
+        g.workspace_id AS "grantWorkspaceId",
+        g.page_id AS "grantPageId",
+        g.attachment_id AS "grantAttachmentId",
+        g.revision_id AS "grantRevisionId",
+        g.revoked_at AS "grantRevokedAt",
+        g.session_expires_at AS "grantSessionExpiresAt",
+        (
+          g.user_session_id IS NULL OR EXISTS (
+            SELECT 1 FROM user_sessions us
+            WHERE us.id = g.user_session_id
+              AND us.revoked_at IS NULL
+              AND us.expires_at > now()
+          )
+        ) AS "sessionActive",
+        u.id AS "uId",
+        u.email AS "uEmail",
+        u.workspace_id AS "uWorkspaceId",
+        u.role AS "uRole",
+        u.deactivated_at AS "uDeactivatedAt",
+        u.deleted_at AS "uDeletedAt",
+        a.id AS "aId",
+        a.workspace_id AS "aWorkspaceId",
+        a.page_id AS "aPageId",
+        a.deleted_at AS "aDeletedAt",
+        p.id AS "pId",
+        p.workspace_id AS "pWorkspaceId",
+        p.space_id AS "pSpaceId",
+        p.deleted_at AS "pDeletedAt",
+        EXISTS (
+          SELECT 1 FROM space_members sm
+          WHERE sm.space_id = p.space_id
+            AND (
+              sm.user_id = u.id OR EXISTS (
+                SELECT 1 FROM group_users gu
+                WHERE gu.group_id = sm.group_id AND gu.user_id = u.id
+              )
+            )
+        ) AS "hasSpaceAccess",
+        r.id AS "rId",
+        r.attachment_id AS "rAttachmentId",
+        r.workspace_id AS "rWorkspaceId",
+        r.revision_number AS "rRevisionNumber",
+        r.file_path AS "rFilePath",
+        r.file_name AS "rFileName",
+        r.file_size AS "rFileSize",
+        r.file_ext AS "rFileExt",
+        r.mime_type AS "rMimeType",
+        r.sha256 AS "rSha256",
+        r.viewer_kind AS "rViewerKind",
+        r.manifest_json AS "rManifestJson",
+        r.validation_error AS "rValidationError",
+        r.creator_id AS "rCreatorId",
+        r.created_at AS "rCreatedAt"
+      FROM mxd_viewer_grants g
+      LEFT JOIN users u ON u.id = g.user_id AND u.workspace_id = g.workspace_id
+      LEFT JOIN attachments a ON a.id = g.attachment_id
+      LEFT JOIN pages p ON p.id = g.page_id
+      LEFT JOIN LATERAL (
+        SELECT * FROM mxd_attachment_revisions mar
+        WHERE mar.attachment_id = g.attachment_id
+        ORDER BY mar.revision_number DESC
+        LIMIT 1
+      ) r ON true
+      WHERE g.session_hash = ${sessionHash}
+        AND g.slot_host = ${normalizedHost}
+      LIMIT 1
+    `.execute(this.db as any);
+
+    const row = result.rows?.[0];
+    if (!row) {
+      throw new UnauthorizedException('Viewer session not found');
+    }
+    if (row.grantRevokedAt) {
+      throw new ForbiddenException('Viewer session has been revoked');
+    }
+    if (new Date(row.grantSessionExpiresAt) <= new Date()) {
+      throw new UnauthorizedException('Viewer session has expired');
+    }
+    if (!row.sessionActive) {
+      throw new UnauthorizedException('Docmost session is no longer active');
+    }
+    if (!row.uId || row.uDeactivatedAt || row.uDeletedAt) {
+      throw new UnauthorizedException('User account is not active');
+    }
+    if (
+      !row.aId ||
+      row.aDeletedAt ||
+      row.aWorkspaceId !== row.grantWorkspaceId ||
+      row.aPageId !== row.grantPageId
+    ) {
+      throw new NotFoundException('Attachment is no longer available');
+    }
+    if (
+      !row.pId ||
+      row.pDeletedAt ||
+      row.pWorkspaceId !== row.grantWorkspaceId
+    ) {
+      throw new NotFoundException('Page is no longer available');
+    }
+
+    const user = {
+      id: row.uId,
+      email: row.uEmail,
+      workspaceId: row.uWorkspaceId,
+      role: row.uRole,
+    } as User;
+    const page = {
+      id: row.pId,
+      workspaceId: row.pWorkspaceId,
+      spaceId: row.pSpaceId,
+    } as Page;
+
+    if (!this.isPilotAllowed(user, page)) {
+      throw new ForbiddenException(
+        'File viewer access is outside the current pilot scope',
+      );
+    }
+    if (!row.hasSpaceAccess) {
+      throw new ForbiddenException('Space membership has been revoked');
+    }
+
+    if (!row.rId || row.rId !== row.grantRevisionId) {
+      throw new ConflictException(
+        'This file has been replaced with a newer revision — reopen it from Docmost',
+      );
+    }
+    if (row.rValidationError) {
+      throw new BadRequestException(row.rValidationError);
+    }
+
+    // Verify page-level restrictions (Redis-cached, handles ancestor inheritance)
+    await this.pageAccessService.validateCanView(page, user);
+
+    const revision: AttachmentRevisionRecord = {
+      id: row.rId,
+      attachmentId: row.rAttachmentId,
+      workspaceId: row.rWorkspaceId,
+      revisionNumber: Number(row.rRevisionNumber),
+      filePath: row.rFilePath,
+      fileName: row.rFileName,
+      fileSize: Number(row.rFileSize),
+      fileExt: row.rFileExt,
+      mimeType: row.rMimeType,
+      sha256: row.rSha256,
+      viewerKind: row.rViewerKind,
+      manifestJson:
+        typeof row.rManifestJson === 'string'
+          ? JSON.parse(row.rManifestJson)
+          : row.rManifestJson ?? null,
+      validationError: row.rValidationError ?? null,
+      creatorId: row.rCreatorId ?? null,
+      createdAt:
+        row.rCreatedAt instanceof Date
+          ? row.rCreatedAt
+          : new Date(row.rCreatedAt),
+    };
+
+    return { revision, page, user };
+  }
+
+  /**
    * Internal-only: verify viewer session cookie on EVERY entry load, reload,
    * and sub-asset request, then return the authorised immutable bytes.
    */
@@ -761,9 +1139,11 @@ export class MxdFileViewerService {
     sessionToken: string,
     host: string,
     requestedPath: string,
+    acceptEncoding?: string,
   ): Promise<{
     buffer: Buffer;
     contentType: string;
+    contentEncoding: SupportedEncoding | null;
     viewerKind: 'html' | 'web_bundle';
     isEntryDocument: boolean;
   }> {
@@ -773,28 +1153,46 @@ export class MxdFileViewerService {
 
     const sessionHash = sha256Hex(sessionToken);
     const normalizedHost = normalizeHost(host);
-    const now = new Date();
 
-    const grant = await (this.db as any)
-      .selectFrom('mxdViewerGrants')
-      .selectAll()
-      .where('sessionHash', '=', sessionHash)
-      .where('slotHost', '=', normalizedHost)
-      .executeTakeFirst();
+    let revision: AttachmentRevisionRecord;
+    const singleQueryResult = await this.loadAndVerifySessionSingleQuery(
+      sessionHash,
+      normalizedHost,
+    );
 
-    if (!grant) {
-      throw new UnauthorizedException('Viewer session not found');
+    if (singleQueryResult) {
+      revision = singleQueryResult.revision;
+    } else {
+      const now = new Date();
+      const grant = await (this.db as any)
+        .selectFrom('mxdViewerGrants')
+        .selectAll()
+        .where('sessionHash', '=', sessionHash)
+        .where('slotHost', '=', normalizedHost)
+        .executeTakeFirst();
+
+      if (!grant) {
+        throw new UnauthorizedException('Viewer session not found');
+      }
+      if (grant.revokedAt) {
+        throw new ForbiddenException('Viewer session has been revoked');
+      }
+      if (new Date(grant.sessionExpiresAt) <= now) {
+        throw new UnauthorizedException('Viewer session has expired');
+      }
+
+      const verified = await this.verifyGrantLive(grant);
+      revision = verified.revision;
     }
-    if (grant.revokedAt) {
-      throw new ForbiddenException('Viewer session has been revoked');
-    }
-    if (new Date(grant.sessionExpiresAt) <= now) {
-      throw new UnauthorizedException('Viewer session has expired');
-    }
 
-    const { revision } = await this.verifyGrantLive(grant);
+    const effectiveRequestedPath =
+      !requestedPath || requestedPath === '/'
+        ? revision.viewerKind === 'web_bundle' && revision.manifestJson
+          ? revision.manifestJson.entry
+          : this.safeHtmlEntryFilename(revision.fileName)
+        : requestedPath;
 
-    const normalizedRel = normalizeBundleRelativePath(requestedPath);
+    const normalizedRel = normalizeBundleRelativePath(effectiveRequestedPath);
     if (!normalizedRel) {
       throw new BadRequestException('Invalid asset path');
     }
@@ -804,28 +1202,42 @@ export class MxdFileViewerService {
       if (normalizedRel !== expectedEntry && normalizedRel !== 'index.html') {
         throw new NotFoundException('Asset not found');
       }
-      const buffer = await this.storageService.read(revision.filePath);
+      const cached = await this.loadRevisionIntoCache(revision);
+      if (cached.kind !== 'html') {
+        throw new NotFoundException('Asset not found');
+      }
+      const encoded = this.byteCache.encodePayload(
+        cached,
+        cached.payload,
+        acceptEncoding,
+      );
       return {
-        buffer,
+        buffer: encoded.buffer,
         contentType: 'text/html; charset=utf-8',
+        contentEncoding: encoded.contentEncoding,
         viewerKind: 'html',
         isEntryDocument: true,
       };
     }
 
     if (revision.viewerKind === 'web_bundle' && revision.manifestJson) {
-      const archiveBuffer = await this.storageService.read(revision.filePath);
-      const extracted = await extractWebBundleFile(
-        archiveBuffer,
-        revision.manifestJson as WebBundleManifestSummary,
-        normalizedRel,
-      );
-      if (!extracted) {
+      const cached = await this.loadRevisionIntoCache(revision);
+      if (cached.kind !== 'web_bundle') {
         throw new NotFoundException('Bundle asset not found');
       }
+      const payload = cached.files.get(normalizedRel);
+      if (!payload) {
+        throw new NotFoundException('Bundle asset not found');
+      }
+      const encoded = this.byteCache.encodePayload(
+        cached,
+        payload,
+        acceptEncoding,
+      );
       return {
-        buffer: extracted.buffer,
-        contentType: extracted.mimeType,
+        buffer: encoded.buffer,
+        contentType: payload.mimeType,
+        contentEncoding: encoded.contentEncoding,
         viewerKind: 'web_bundle',
         isEntryDocument: normalizedRel === revision.manifestJson.entry,
       };
@@ -853,7 +1265,7 @@ export class MxdFileViewerService {
     const row = await (this.db as any)
       .selectFrom('mxdViewerGrants')
       .select(['id'])
-      .where('slotHost', 'like', `${candidate}%`)
+      .where('slotHost', '=', candidate)
       .limit(1)
       .executeTakeFirst();
 
@@ -867,37 +1279,40 @@ export class MxdFileViewerService {
   }
 
   /**
-   * Uncached direct-DB check for space membership (user or group) so removing
-   * a user from a space revokes active viewer reloads immediately without
-   * waiting for the Redis permission cache TTL.
+   * Uncached direct-DB single-query check for space membership (user or group)
+   * so removing a user from a space revokes active viewer reloads immediately
+   * without waiting for the Redis permission cache TTL.
    */
   private async hasLiveSpaceAccess(
     userId: string,
     spaceId: string,
   ): Promise<boolean> {
-    const direct = await (this.db as any)
+    const row = await (this.db as any)
       .selectFrom('spaceMembers')
-      .select(['id'])
-      .where('spaceId', '=', spaceId)
-      .where('userId', '=', userId)
-      .limit(1)
-      .executeTakeFirst();
-    if (direct) return true;
-
-    const viaGroup = await (this.db as any)
-      .selectFrom('spaceMembers')
-      .innerJoin('groupUsers', 'groupUsers.groupId', 'spaceMembers.groupId')
       .select(['spaceMembers.id'])
       .where('spaceMembers.spaceId', '=', spaceId)
-      .where('groupUsers.userId', '=', userId)
+      .where((eb: any) =>
+        eb.or([
+          eb('spaceMembers.userId', '=', userId),
+          eb.exists(
+            eb
+              .selectFrom('groupUsers')
+              .select(sql`1`.as('one'))
+              .whereRef('groupUsers.groupId', '=', 'spaceMembers.groupId')
+              .where('groupUsers.userId', '=', userId),
+          ),
+        ]),
+      )
       .limit(1)
       .executeTakeFirst();
-    return Boolean(viaGroup);
+    return Boolean(row);
   }
 
   /**
    * Authoritative live access check run on ticket redemption AND on every
-   * subsequent document/asset request.
+   * subsequent document/asset request. Independent DB lookups run in parallel
+   * waves to cut per-request DB latency ~4x while keeping instant uncached
+   * revocation on logout, deactivation, trash/delete, permission loss or replace.
    */
   private async verifyGrantLive(grant: any): Promise<{
     revision: AttachmentRevisionRecord;
@@ -909,24 +1324,29 @@ export class MxdFileViewerService {
       throw new ForbiddenException('File viewer is currently disabled');
     }
 
+    // Wave 1: run independent point lookups concurrently
+    const [activeSession, user, attachment, page, latestRevision] =
+      await Promise.all([
+        grant.userSessionId
+          ? this.userSessionRepo.findActiveById(grant.userSessionId)
+          : Promise.resolve(true),
+        this.userRepo.findById(grant.userId, grant.workspaceId),
+        this.attachmentRepo.findById(grant.attachmentId),
+        this.pageRepo.findById(grant.pageId),
+        this.getLatestRevision(grant.attachmentId),
+      ]);
+
     // 1. Check user session still active (revokes immediately on logout / password change)
-    if (grant.userSessionId) {
-      const activeSession = await this.userSessionRepo.findActiveById(
-        grant.userSessionId,
-      );
-      if (!activeSession) {
-        throw new UnauthorizedException('Docmost session is no longer active');
-      }
+    if (grant.userSessionId && !activeSession) {
+      throw new UnauthorizedException('Docmost session is no longer active');
     }
 
     // 2. Check user exists and is active
-    const user = await this.userRepo.findById(grant.userId, grant.workspaceId);
     if (!user || user.deactivatedAt || user.deletedAt) {
       throw new UnauthorizedException('User account is not active');
     }
 
     // 3. Check attachment still exists and belongs to the expected page/workspace
-    const attachment = await this.attachmentRepo.findById(grant.attachmentId);
     if (
       !attachment ||
       attachment.deletedAt ||
@@ -937,7 +1357,6 @@ export class MxdFileViewerService {
     }
 
     // 4. Check page still exists and is not trashed/deleted
-    const page = await this.pageRepo.findById(grant.pageId);
     if (!page || page.deletedAt || page.workspaceId !== grant.workspaceId) {
       throw new NotFoundException('Page is no longer available');
     }
@@ -949,18 +1368,7 @@ export class MxdFileViewerService {
       );
     }
 
-    // 6. Re-verify effective page access (uncached live space membership + page restrictions)
-    const hasDirectOrGroupSpaceAccess = await this.hasLiveSpaceAccess(
-      user.id,
-      page.spaceId,
-    );
-    if (!hasDirectOrGroupSpaceAccess) {
-      throw new ForbiddenException('Space membership has been revoked');
-    }
-    await this.pageAccessService.validateCanView(page, user);
-
-    // 7. Confirm the grant's revision is still the current active revision
-    const latestRevision = await this.getLatestRevision(attachment.id);
+    // 6. Confirm the grant's revision is still the current active revision
     if (!latestRevision || latestRevision.id !== grant.revisionId) {
       throw new ConflictException(
         'This file has been replaced with a newer revision — reopen it from Docmost',
@@ -968,6 +1376,15 @@ export class MxdFileViewerService {
     }
     if (latestRevision.validationError) {
       throw new BadRequestException(latestRevision.validationError);
+    }
+
+    // Wave 2: uncached space membership + page access restrictions concurrently
+    const [hasDirectOrGroupSpaceAccess] = await Promise.all([
+      this.hasLiveSpaceAccess(user.id, page.spaceId),
+      this.pageAccessService.validateCanView(page, user),
+    ]);
+    if (!hasDirectOrGroupSpaceAccess) {
+      throw new ForbiddenException('Space membership has been revoked');
     }
 
     return { revision: latestRevision, attachment, page, user };

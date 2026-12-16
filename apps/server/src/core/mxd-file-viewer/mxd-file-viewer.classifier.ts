@@ -115,18 +115,20 @@ function getRawZipEntryName(entry: JSZip.JSZipObject): string {
 }
 
 /**
- * Classify an attachment by filename/extension and (for .zip) inspect whether
- * it is an explicit web bundle or a generic ZIP download.
+ * Fast metadata-only classification that avoids reading attachment bytes from
+ * storage for non-ZIP formats and oversized generic ZIPs.
+ * Returns `null` when a `.zip` within the archive size limit must be inspected
+ * for an explicit `mxd-bundle.json` manifest or web-bundle structure.
  */
-export async function classifyAttachmentBytes(
+export function classifyAttachmentMeta(
   fileName: string,
   fileExt: string,
-  buffer: Buffer,
-): Promise<ClassificationResult> {
+  fileSize: number,
+): ClassificationResult | null {
   const ext = (fileExt || path.extname(fileName)).toLowerCase();
 
   if (ext === '.html' || ext === '.htm') {
-    if (buffer.length === 0) {
+    if (fileSize <= 0) {
       return {
         viewerKind: 'html',
         manifest: null,
@@ -141,7 +143,23 @@ export async function classifyAttachmentBytes(
   }
 
   if (ext === '.zip') {
-    return inspectZipArchive(fileName, buffer);
+    if (fileSize > WEB_BUNDLE_LIMITS.MAX_ARCHIVE_BYTES) {
+      if (isExplicitWebBundleFilename(fileName)) {
+        return {
+          viewerKind: 'web_bundle',
+          manifest: null,
+          validationError: `Web bundle archive exceeds the ${Math.round(
+            WEB_BUNDLE_LIMITS.MAX_ARCHIVE_BYTES / (1024 * 1024),
+          )} MB limit.`,
+        };
+      }
+      return {
+        viewerKind: 'download_only',
+        manifest: null,
+        validationError: null,
+      };
+    }
+    return null;
   }
 
   if (PASSIVE_KIND_BY_EXT[ext]) {
@@ -160,12 +178,25 @@ export async function classifyAttachmentBytes(
     };
   }
 
-  // Group 5: DOCX, XLSX, PPTX, SVG, generic binaries, etc. — authorised download only
   return {
     viewerKind: 'download_only',
     manifest: null,
     validationError: null,
   };
+}
+
+/**
+ * Classify an attachment by filename/extension and (for .zip) inspect whether
+ * it is an explicit web bundle or a generic ZIP download.
+ */
+export async function classifyAttachmentBytes(
+  fileName: string,
+  fileExt: string,
+  buffer: Buffer,
+): Promise<ClassificationResult> {
+  const fast = classifyAttachmentMeta(fileName, fileExt, buffer.length);
+  if (fast) return fast;
+  return inspectZipArchive(fileName, buffer);
 }
 
 export async function inspectZipArchive(
@@ -528,6 +559,41 @@ export async function extractWebBundleFile(
     buffer,
     mimeType: fileMeta.mimeType,
   };
+}
+
+/**
+ * Unpack every validated file from a web bundle in a single JSZip pass so
+ * subsequent sub-asset requests are served directly from bounded memory
+ * without re-downloading or re-decompressing the archive per asset.
+ */
+export async function extractAllWebBundleFiles(
+  archiveBuffer: Buffer,
+  manifest: WebBundleManifestSummary,
+): Promise<Map<string, { buffer: Buffer; mimeType: string }>> {
+  const zip = await JSZip.loadAsync(archiveBuffer);
+  const files = new Map<string, { buffer: Buffer; mimeType: string }>();
+  let totalBytes = 0;
+
+  for (const fileMeta of manifest.files) {
+    const entry = zip.file(fileMeta.zipEntryName);
+    if (!entry) continue;
+    const buffer = await entry.async('nodebuffer');
+    if (buffer.length > WEB_BUNDLE_LIMITS.MAX_ENTRY_UNPACKED_BYTES) {
+      throw new Error(
+        `Bundle file ${fileMeta.path} exceeded unpacked limit during extraction.`,
+      );
+    }
+    totalBytes += buffer.length;
+    if (totalBytes > WEB_BUNDLE_LIMITS.MAX_TOTAL_UNPACKED_BYTES) {
+      throw new Error('Bundle exceeded total unpacked limit during extraction.');
+    }
+    files.set(fileMeta.path, {
+      buffer,
+      mimeType: fileMeta.mimeType,
+    });
+  }
+
+  return files;
 }
 
 export interface ParsedDelimitedTable {

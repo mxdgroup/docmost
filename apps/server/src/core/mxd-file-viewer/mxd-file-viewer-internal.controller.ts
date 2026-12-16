@@ -36,26 +36,35 @@ export class MxdFileViewerInternalController {
   async getAsset(
     @Headers('x-mxd-viewer-session') sessionToken: string | undefined,
     @Headers('x-mxd-viewer-host') host: string | undefined,
+    @Headers('x-mxd-accept-encoding') acceptEncoding: string | undefined,
     @Query('path') requestedPath: string | undefined,
     @Res() res: FastifyReply,
   ) {
-    if (!sessionToken || !host || !requestedPath) {
+    if (!sessionToken || !host) {
       throw new BadRequestException('Missing required viewer asset parameters');
     }
 
     const asset = await this.viewerService.resolveSessionAsset(
       sessionToken,
       host,
-      requestedPath,
+      requestedPath ?? '',
+      acceptEncoding,
     );
 
-    res.headers({
+    const headers: Record<string, string | number> = {
       'Content-Type': asset.contentType,
       'Content-Length': asset.buffer.length,
       'Cache-Control': 'private, no-store',
       'X-Mxd-Viewer-Kind': asset.viewerKind,
       'X-Mxd-Viewer-Entry': asset.isEntryDocument ? '1' : '0',
-    });
+    };
+    if (asset.contentEncoding) {
+      // Custom internal header so undici fetch() in docmost-viewer passes the
+      // pre-compressed bytes straight through without decompressing them.
+      headers['X-Mxd-Content-Encoding'] = asset.contentEncoding;
+    }
+
+    res.headers(headers);
 
     return res.send(asset.buffer);
   }

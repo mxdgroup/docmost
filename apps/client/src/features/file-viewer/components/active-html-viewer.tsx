@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ActionIcon,
   Alert,
@@ -7,7 +7,6 @@ import {
   Button,
   Group,
   Loader,
-  Modal,
   Stack,
   Text,
   Tooltip,
@@ -17,6 +16,7 @@ import {
   IconDownload,
   IconExternalLink,
   IconMaximize,
+  IconMinimize,
   IconRefresh,
   IconShieldLock,
 } from "@tabler/icons-react";
@@ -39,47 +39,92 @@ export function ActiveHtmlViewer({
   attachmentId,
   fileName,
   downloadUrl,
-  revisionId,
   revisionNumber,
   height = 680,
 }: ActiveHtmlViewerProps) {
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const inlineFrameName = `mxd-viewer-inline-${reactId}`;
-  const modalFrameName = `mxd-viewer-modal-${reactId}`;
+  const frameName = `mxd-viewer-frame-${reactId}`;
 
   const [grant, setGrant] = useState<ViewerLaunchGrant | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [launching, setLaunching] = useState(true);
+  const [frameReady, setFrameReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [launchingTab, setLaunchingTab] = useState(false);
+  const launchSeqRef = useRef(0);
+  const awaitingFrameLoadRef = useRef(false);
+  const loadFallbackTimerRef = useRef<number | null>(null);
 
-  const launchIntoFrame = useCallback(
-    async (frameName: string) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const nextGrant = await launchActiveFileViewer(attachmentId, "embedded");
-        setGrant(nextGrant);
-        // Wait a frame so the named iframe is mounted in DOM before form POST
-        requestAnimationFrame(() => {
-          submitLaunchTicketPost(nextGrant, frameName);
-        });
-      } catch (err: any) {
-        const msg =
-          err?.response?.data?.message ||
-          err?.message ||
-          "Could not start isolated viewer session.";
-        setError(Array.isArray(msg) ? msg.join(", ") : String(msg));
-      } finally {
-        setLoading(false);
+  const clearFallbackTimer = useCallback(() => {
+    if (loadFallbackTimerRef.current !== null) {
+      window.clearTimeout(loadFallbackTimerRef.current);
+      loadFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const launchIntoFrame = useCallback(async () => {
+    const seq = ++launchSeqRef.current;
+    clearFallbackTimer();
+    setLaunching(true);
+    setFrameReady(false);
+    setError(null);
+    awaitingFrameLoadRef.current = false;
+
+    try {
+      const nextGrant = await launchActiveFileViewer(attachmentId, "embedded");
+      if (seq !== launchSeqRef.current) return;
+      setGrant(nextGrant);
+      awaitingFrameLoadRef.current = true;
+      // Wait a frame so the named iframe is mounted in DOM before form POST
+      requestAnimationFrame(() => {
+        if (seq !== launchSeqRef.current) return;
+        submitLaunchTicketPost(nextGrant, frameName);
+        // Safety net so spinner never sticks if a browser suppresses cross-origin load events
+        loadFallbackTimerRef.current = window.setTimeout(() => {
+          if (seq === launchSeqRef.current) {
+            setFrameReady(true);
+          }
+        }, 10_000);
+      });
+    } catch (err: any) {
+      if (seq !== launchSeqRef.current) return;
+      const msg =
+        err?.response?.data?.message ||
+        err?.message ||
+        "Could not start isolated viewer session.";
+      setError(Array.isArray(msg) ? msg.join(", ") : String(msg));
+    } finally {
+      if (seq === launchSeqRef.current) {
+        setLaunching(false);
       }
-    },
-    [attachmentId],
-  );
+    }
+  }, [attachmentId, frameName, clearFallbackTimer]);
 
+  // Re-launch ONLY when the attachment or its revision number changes — NEVER on expand/collapse
   useEffect(() => {
-    launchIntoFrame(expanded ? modalFrameName : inlineFrameName);
-  }, [attachmentId, revisionId, expanded, launchIntoFrame, inlineFrameName, modalFrameName]);
+    launchIntoFrame();
+    return () => {
+      clearFallbackTimer();
+    };
+  }, [attachmentId, revisionNumber, launchIntoFrame, clearFallbackTimer]);
+
+  // Allow Escape key to collapse fullscreen view cleanly
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expanded]);
+
+  const handleFrameLoad = useCallback(() => {
+    if (!awaitingFrameLoadRef.current) return;
+    clearFallbackTimer();
+    setFrameReady(true);
+  }, [clearFallbackTimer]);
 
   const handleOpenIsolatedTab = useCallback(async () => {
     setLaunchingTab(true);
@@ -87,6 +132,13 @@ export function ActiveHtmlViewer({
     const tabName = `mxd-viewer-tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     // Open synchronously in the click handler so browsers do not treat it as a popup
     const popup = window.open("about:blank", tabName);
+    if (!popup) {
+      setLaunchingTab(false);
+      setError(
+        "Your browser blocked opening a new tab. Allow pop-ups for this site or continue using the inline viewer.",
+      );
+      return;
+    }
     try {
       const standaloneGrant = await launchActiveFileViewer(
         attachmentId,
@@ -94,7 +146,7 @@ export function ActiveHtmlViewer({
       );
       submitLaunchTicketPost(standaloneGrant, tabName);
     } catch (err: any) {
-      popup?.close();
+      popup.close();
       const msg =
         err?.response?.data?.message ||
         err?.message ||
@@ -105,6 +157,8 @@ export function ActiveHtmlViewer({
     }
   }, [attachmentId]);
 
+  const showOverlay = launching || !frameReady;
+
   const toolbar = (
     <Group
       justify="space-between"
@@ -113,6 +167,7 @@ export function ActiveHtmlViewer({
       style={{
         borderBottom: "1px solid var(--mantine-color-gray-3)",
         background: "var(--mantine-color-gray-0)",
+        flexShrink: 0,
       }}
       wrap="wrap"
       gap="xs"
@@ -125,9 +180,9 @@ export function ActiveHtmlViewer({
         <Badge size="xs" color="teal" variant="light">
           Isolated renderer
         </Badge>
-        {revisionNumber && (
+        {(grant?.revisionNumber ?? revisionNumber) && (
           <Badge size="xs" color="gray" variant="light">
-            Rev {revisionNumber}
+            Rev {grant?.revisionNumber ?? revisionNumber}
           </Badge>
         )}
       </Group>
@@ -138,10 +193,8 @@ export function ActiveHtmlViewer({
             size="sm"
             variant="default"
             aria-label="Reload viewer"
-            onClick={() =>
-              launchIntoFrame(expanded ? modalFrameName : inlineFrameName)
-            }
-            disabled={loading}
+            onClick={() => launchIntoFrame()}
+            disabled={launching}
           >
             <IconRefresh size={14} />
           </ActionIcon>
@@ -158,18 +211,20 @@ export function ActiveHtmlViewer({
           Open in isolated tab
         </Button>
 
-        {!expanded && (
-          <Tooltip label="Expand viewer" withinPortal>
-            <ActionIcon
-              size="sm"
-              variant="default"
-              aria-label="Expand viewer"
-              onClick={() => setExpanded(true)}
-            >
-              <IconMaximize size={14} />
-            </ActionIcon>
-          </Tooltip>
-        )}
+        <Tooltip
+          label={expanded ? "Exit expanded view (Esc)" : "Expand viewer"}
+          withinPortal
+        >
+          <ActionIcon
+            size="sm"
+            variant="default"
+            aria-label={expanded ? "Collapse viewer" : "Expand viewer"}
+            onClick={() => setExpanded((v) => !v)}
+            data-testid="toggle-expand-viewer-btn"
+          >
+            {expanded ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
+          </ActionIcon>
+        </Tooltip>
 
         <Tooltip label="Download original file" withinPortal>
           <ActionIcon
@@ -187,44 +242,6 @@ export function ActiveHtmlViewer({
     </Group>
   );
 
-  const renderFrameArea = (frameName: string, frameHeight: number | string) => (
-    <Box style={{ position: "relative", width: "100%", height: frameHeight }}>
-      {loading && (
-        <Group
-          justify="center"
-          align="center"
-          style={{
-            position: "absolute",
-            inset: 0,
-            background: "rgba(255,255,255,0.85)",
-            zIndex: 2,
-          }}
-        >
-          <Loader size="sm" />
-          <Text size="sm" c="dimmed">
-            Starting isolated viewer…
-          </Text>
-        </Group>
-      )}
-      <iframe
-        name={frameName}
-        title={`Isolated viewer: ${fileName}`}
-        sandbox="allow-scripts allow-same-origin allow-downloads allow-modals allow-forms"
-        allow="clipboard-write"
-        referrerPolicy="no-referrer"
-        data-testid="active-viewer-iframe"
-        data-slot-origin={grant?.slotOrigin || ""}
-        style={{
-          width: "100%",
-          height: "100%",
-          border: 0,
-          display: "block",
-          background: "#fff",
-        }}
-      />
-    </Box>
-  );
-
   if (error) {
     return (
       <Stack gap="xs" p="sm" data-testid="active-viewer-error">
@@ -240,9 +257,7 @@ export function ActiveHtmlViewer({
                 size="xs"
                 variant="default"
                 leftSection={<IconRefresh size={14} />}
-                onClick={() =>
-                  launchIntoFrame(expanded ? modalFrameName : inlineFrameName)
-                }
+                onClick={() => launchIntoFrame()}
               >
                 Retry
               </Button>
@@ -264,11 +279,93 @@ export function ActiveHtmlViewer({
   }
 
   return (
-    <Box data-testid="active-html-viewer">
-      {!expanded && (
-        <>
-          {toolbar}
-          {renderFrameArea(inlineFrameName, height)}
+    <Box data-testid="active-html-viewer" data-expanded={expanded ? "true" : "false"}>
+      {expanded && (
+        <Box
+          onClick={() => setExpanded(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            zIndex: 999,
+          }}
+        />
+      )}
+
+      {/* Keep ONE persistent iframe mounted across inline <-> expanded transitions so
+          expanding never destroys in-memory interactive state or re-fetches from the server. */}
+      <Box
+        style={
+          expanded
+            ? {
+                position: "fixed",
+                inset: 20,
+                zIndex: 1000,
+                display: "flex",
+                flexDirection: "column",
+                background: "var(--mantine-color-body)",
+                borderRadius: 8,
+                overflow: "hidden",
+                boxShadow: "0 20px 50px rgba(0, 0, 0, 0.35)",
+                border: "1px solid var(--mantine-color-gray-4)",
+              }
+            : {
+                display: "flex",
+                flexDirection: "column",
+              }
+        }
+      >
+        {toolbar}
+
+        <Box
+          style={{
+            position: "relative",
+            width: "100%",
+            height: expanded ? "100%" : height,
+            flex: expanded ? 1 : undefined,
+            minHeight: 0,
+          }}
+        >
+          {showOverlay && (
+            <Group
+              justify="center"
+              align="center"
+              style={{
+                position: "absolute",
+                inset: 0,
+                background: "rgba(255,255,255,0.88)",
+                zIndex: 2,
+              }}
+              data-testid="active-viewer-loading"
+            >
+              <Loader size="sm" />
+              <Text size="sm" c="dimmed">
+                {launching
+                  ? "Starting isolated viewer…"
+                  : "Loading isolated document…"}
+              </Text>
+            </Group>
+          )}
+          <iframe
+            name={frameName}
+            title={`Isolated viewer: ${fileName}`}
+            sandbox="allow-scripts allow-same-origin allow-downloads allow-modals allow-forms"
+            allow="clipboard-write"
+            referrerPolicy="no-referrer"
+            onLoad={handleFrameLoad}
+            data-testid="active-viewer-iframe"
+            data-slot-origin={grant?.slotOrigin || ""}
+            style={{
+              width: "100%",
+              height: "100%",
+              border: 0,
+              display: "block",
+              background: "#fff",
+            }}
+          />
+        </Box>
+
+        {!expanded && (
           <Group
             justify="space-between"
             px="sm"
@@ -283,20 +380,8 @@ export function ActiveHtmlViewer({
               embedded storage, use “Open in isolated tab”.
             </Text>
           </Group>
-        </>
-      )}
-
-      <Modal
-        opened={expanded}
-        onClose={() => setExpanded(false)}
-        title={fileName}
-        size="95%"
-        padding={0}
-        centered
-      >
-        {toolbar}
-        {renderFrameArea(modalFrameName, "80vh")}
-      </Modal>
+        )}
+      </Box>
     </Box>
   );
 }

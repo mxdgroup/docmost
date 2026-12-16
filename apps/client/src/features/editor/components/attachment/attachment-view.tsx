@@ -12,7 +12,7 @@ import {
   Text,
   Tooltip,
 } from "@mantine/core";
-import { getFileUrl } from "@/lib/config.ts";
+import { getFileUrl, getMxdFileViewerOrigin } from "@/lib/config.ts";
 import {
   IconAlertTriangle,
   IconCode,
@@ -35,6 +35,7 @@ import { useTranslation } from "react-i18next";
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import {
+  ensureViewerOriginPreconnect,
   getFileViewerMetadata,
   getViewerKindLabel,
   inferViewerKindFromName,
@@ -99,7 +100,7 @@ export default function AttachmentView(props: NodeViewProps) {
     [url],
   );
 
-  // Load server-authoritative metadata for authenticated workspace users
+  // Load server-authoritative metadata for authenticated workspace users (cached & deduped)
   useEffect(() => {
     if (!attachmentId || !url || isPublicShare) {
       setMetadata(null);
@@ -108,11 +109,15 @@ export default function AttachmentView(props: NodeViewProps) {
     }
 
     let cancelled = false;
-    getFileViewerMetadata(attachmentId)
+    const cacheVariant = `${url}|${size ?? ""}`;
+    getFileViewerMetadata(attachmentId, cacheVariant)
       .then((res) => {
         if (!cancelled) {
           setMetadata(res);
           setMetadataError(null);
+          if (res.canOpenActive) {
+            ensureViewerOriginPreconnect(getMxdFileViewerOrigin());
+          }
         }
       })
       .catch((err: any) => {
@@ -176,11 +181,20 @@ export default function AttachmentView(props: NodeViewProps) {
     setLaunchingTab(true);
     const tabName = `mxd-viewer-tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const popup = window.open("about:blank", tabName);
+    if (!popup) {
+      setLaunchingTab(false);
+      notifications.show({
+        color: "yellow",
+        message:
+          "Pop-up blocked by your browser. Allow pop-ups for this site or use Preview.",
+      });
+      return;
+    }
     try {
       const grant = await launchActiveFileViewer(attachmentId, "standalone");
       submitLaunchTicketPost(grant, tabName);
     } catch (err: any) {
-      popup?.close();
+      popup.close();
       const msg =
         err?.response?.data?.message ||
         err?.message ||
@@ -211,7 +225,9 @@ export default function AttachmentView(props: NodeViewProps) {
           name: updated.fileName,
           size: updated.fileSize,
           mime: updated.mimeType,
-          url: `/api/files/${updated.attachmentId}/${updated.fileName}`,
+          url:
+            updated.downloadUrl ||
+            `/api/files/${updated.attachmentId}/${encodeURIComponent(updated.fileName)}`,
         });
         notifications.show({
           color: "teal",
@@ -333,7 +349,11 @@ export default function AttachmentView(props: NodeViewProps) {
                 data-testid="attachment-format-badge"
               >
                 {metadata?.validationError
-                  ? "Invalid bundle"
+                  ? effectiveKind === "html"
+                    ? "Invalid HTML"
+                    : effectiveKind === "web_bundle"
+                      ? "Invalid bundle"
+                      : "Invalid file"
                   : getViewerKindLabel(effectiveKind)}
               </Badge>
             )}
